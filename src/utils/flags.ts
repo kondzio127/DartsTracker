@@ -6,6 +6,8 @@
  * We render the *emoji* flag at runtime so the UI stays simple.
  */
 
+import countries from 'world-countries';
+
 export type CountryOption = {
     code: string;  // ISO-3166 alpha-2
     name: string;  // "United Kingdom", "Bulgaria", ...
@@ -66,17 +68,9 @@ export function countryCodeToFlagEmoji(code?: string): string {
 }
 
 /**
- * world-countries package export shape:
- * each item has `cca2` and `name.common`.
- *
- * Using `require` avoids TS/ESM interop headaches in RN/Expo projects.
- */
-const RAW: any[] = require('world-countries');
-
-/**
  * Build a stable, sorted list of country options for your picker.
  */
-export const COUNTRY_OPTIONS: CountryOption[] = RAW
+export const COUNTRY_OPTIONS: CountryOption[] = countries
     .filter((c) => c && typeof c.cca2 === 'string' && c.cca2.length === 2 && c?.name?.common)
     .map((c) => {
         const code = String(c.cca2).toUpperCase();

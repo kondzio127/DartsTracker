@@ -17,6 +17,7 @@
     "src/types/domain.ts",
     "src/engine/x01.ts",
     "src/engine/scoringValidation.ts",
+    "src/engine/dartboardGeometry.ts",
     "src/engine/aroundTheClock.ts",
     "src/theme/themes.ts",
     "src/theme/themeColors.ts",

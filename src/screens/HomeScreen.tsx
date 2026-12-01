@@ -33,6 +33,10 @@ export default function HomeScreen({ navigation }: Props) {
                     <ThemedButton label="New Game" onPress={() => navigation.navigate('NewMatch')} />
                     <ThemedButton label="Players" variant="secondary" onPress={() => navigation.navigate('Players')} />
                     <ThemedButton label="History" variant="secondary" onPress={() => navigation.navigate('History')} />
+                    {__DEV__ && (
+                        <ThemedButton label="Dartboard Playground" variant="ghost"
+                            onPress={() => navigation.navigate('DartboardPlayground')} />
+                    )}
 
                     {hasActiveMatch && (
                         <ThemedButton

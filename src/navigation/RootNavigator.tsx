@@ -22,6 +22,7 @@ import LegDetailScreen from '../screens/LegDetailScreen';
 
 export type RootStackParamList = {
     Home: undefined;
+    DartboardPlayground: undefined;
     NewMatch: undefined;
     Scoreboard: undefined;
     MatchSummary: { matchId: string };
@@ -57,6 +58,11 @@ export default function RootNavigator() {
                     options={{ headerShown: false }}
                 />
 
+                {__DEV__ && (
+                    <Stack.Screen name="DartboardPlayground"
+                        getComponent={() => require('../screens/DartboardPlaygroundScreen').default}
+                        options={{ title: 'Dartboard Playground' }} />
+                )}
                 <Stack.Screen name="NewMatch" component={NewMatchScreen} options={{ title: 'New Game' }} />
                 <Stack.Screen name="Players" component={PlayersScreen} options={{ title: 'Players' }} />
                 <Stack.Screen name="PlayerForm" component={PlayerFormScreen} options={{ title: 'Player' }} />

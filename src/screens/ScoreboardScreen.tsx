@@ -1,39 +1,48 @@
 import { useAppAlert } from '../theme/useAppAlert';
-import { useMemo as useThemeMemo } from 'react';
 import { useAppTheme } from '../theme/useAppTheme';
-import { ThemeTokens } from '../theme/themes';
+import type { ThemeTokens } from '../theme/themes';
 import Text from '../theme/ThemedText';
-import ThemedCard from '../theme/ThemedCard';
-import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
-import { View, Pressable, StyleSheet } from 'react-native';
-import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { RootStackParamList } from '../navigation/RootNavigator';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Platform, View, Pressable, ScrollView, StyleSheet } from 'react-native';
+import type { GestureResponderEvent, PressableProps } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
-import { getLegAverage, getCheckoutAdvice, X01LegState } from '../engine/x01';
-import { DartMultiplier, Player } from '../types/domain';
+import type { X01InputContext, X01InputResult } from '../store/gameStore';
+import { getLegAverage, getCheckoutAdvice, computeDartScore } from '../engine/x01';
+import type { DartThrow } from '../engine/x01';
+import type { DartMultiplier } from '../types/domain';
+import type { BoardNumber, DartLanding, DetailedDartInput } from '../types/scoring';
+import { singleDartSubmission } from '../engine/dartboardSelection';
+import type { DartboardInputMode, DartboardSelection } from '../engine/dartboardSelection';
+import DartboardInputModeSelector, { InputModeSelector } from '../components/DartboardInputModeSelector';
+import DartboardVisitCards from '../components/DartboardVisitCards';
+import VisualDartboard from '../components/VisualDartboard';
+import { fitBoardDiameter } from '../components/dartboardLayout';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Scoreboard'>;
 
 
-const numberRows: number[][] = [
+const methods = [{ id: 'keypad', label: 'Keypad' }, { id: 'dartboard', label: 'Dartboard' }] as const;
+type InputMethod = (typeof methods)[number]['id'];
+const emptyTurn: readonly DartThrow[] = [];
+const contentPadding = 8;
+const contentGap = 8;
+const numberRows: BoardNumber[][] = [
     [1, 2, 3, 4, 5],
     [6, 7, 8, 9, 10],
     [11, 12, 13, 14, 15],
     [16, 17, 18, 19, 20],
 ];
 
-function formatDart(d: { segment: number; multiplier: DartMultiplier; score: number }): string {
+function formatDart(d: DartThrow): string {
     if (d.segment === 0) return 'MISS';
     if (d.segment === 25) return d.multiplier === 2 ? 'BULL' : '25';
-    if (d.multiplier === 1) return `${d.segment}`;
+    if (d.multiplier === 1) return `S${d.segment}`;
     if (d.multiplier === 2) return `D${d.segment}`;
     return `T${d.segment}`;
-}
-
-function scoreFor(segment: number, m: DartMultiplier): number {
-    if (segment === 0) return 0;
-    if (segment === 25) return m === 2 ? 50 : 25;
-    return segment * m;
 }
 
 function multiplierColor(m: DartMultiplier, theme: ThemeTokens): string {
@@ -42,16 +51,24 @@ function multiplierColor(m: DartMultiplier, theme: ThemeTokens): string {
     return theme.foreground;
 }
 
-function MiniButton(props: { label: string; onPress: () => void; onLongPress?: () => void; disabled?: boolean; variant?: 'primary' | 'outline' }) {
+function MiniButton(props: Pick<PressableProps, 'onPress' | 'onTouchStart' | 'onPointerDown' | 'onLongPress'> & {
+    label: string;
+    disabled?: boolean; variant?: 'primary' | 'outline';
+}) {
     const theme = useAppTheme();
-    const styles = useThemeMemo(() => createStyles(theme), [theme]);
-    const { label, onPress, onLongPress, disabled, variant = 'outline' } = props;
+    const styles = useMemo(() => createStyles(theme), [theme]);
+    const { label, onPress, onTouchStart, onPointerDown, onLongPress, disabled, variant = 'outline' } = props;
     const bg = disabled ? theme.disabledSurface : variant === 'primary' ? theme.accent : theme.surface;
     const fg = disabled ? theme.disabledForeground : variant === 'primary' ? theme.onAccent : theme.foreground;
     const border = variant === 'primary' ? theme.accent : theme.border;
 
     return (
         <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityHint={label === 'Undo' ? 'Hold to clear the current visit' : undefined}
+            onTouchStart={onTouchStart}
+            onPointerDown={onPointerDown}
             onPress={onPress}
             onLongPress={onLongPress}
             delayLongPress={350}
@@ -67,37 +84,80 @@ function MiniButton(props: { label: string; onPress: () => void; onLongPress?: (
     );
 }
 
+function pressStart(capture: () => void): Pick<PressableProps, 'onTouchStart' | 'onPointerDown'> {
+    return Platform.OS === 'web' ? {
+        onPointerDown: ({ nativeEvent }) => {
+            if (nativeEvent.isPrimary && nativeEvent.button === 0) capture();
+        },
+    } : { onTouchStart: capture };
+}
+
+function isUnpairedPointerClick(event: GestureResponderEvent) {
+    return Platform.OS === 'web' && (event.nativeEvent as unknown as MouseEvent).detail > 0;
+}
+
 export default function ScoreboardScreen({ navigation }: Props) {
     const theme = useAppTheme();
-    const styles = useThemeMemo(() => createStyles(theme), [theme]);
+    const styles = useMemo(() => createStyles(theme), [theme]);
     const showAlert = useAppAlert();
-    const currentMatch = useGameStore((s: { currentMatch?: ReturnType<typeof useGameStore.getState>['currentMatch'] }) => s.currentMatch) as ReturnType<typeof useGameStore.getState>['currentMatch'];
-    const currentLegState = useGameStore((s: { currentLegState?: X01LegState }) => s.currentLegState) as X01LegState | undefined;
-    const players = useGameStore((s: { players: Player[] }) => s.players) as Player[];
-
-    const addDart = useGameStore((s: ReturnType<typeof useGameStore.getState>) => s.addDart);
-    const undoDart = useGameStore((s: ReturnType<typeof useGameStore.getState>) => s.undoDart);
-    const endTurn = useGameStore((s: ReturnType<typeof useGameStore.getState>) => s.endTurn);
+    const focused = useIsFocused();
+    const currentMatch = useGameStore(s => s.currentMatch);
+    const currentLegState = useGameStore(s => s.currentLegState);
+    const legWins = useGameStore(s => s.currentLegWins);
+    const players = useGameStore(s => s.players);
+    const recordDetailedDart = useGameStore(s => s.recordDetailedDart);
+    const undoDart = useGameStore(s => s.undoDart);
+    const endTurn = useGameStore(s => s.endTurn);
     const displayedLegId = useGameStore(s => s.currentLegId);
-    const abandonMatch = useGameStore((s: ReturnType<typeof useGameStore.getState>) => s.abandonMatch);
+    const abandonMatch = useGameStore(s => s.abandonMatch);
 
     const [multiplier, setMultiplier] = useState<DartMultiplier>(1);
+    const [method, setMethod] = useState<InputMethod>('keypad');
+    const [mode, setMode] = useState<DartboardInputMode>('direct');
+    const [selecting, setSelecting] = useState(false);
+    const [viewport, setViewport] = useState({ width: 0, height: 0 });
+    const [headerHeight, setHeaderHeight] = useState(0);
+    const [visitHeight, setVisitHeight] = useState(0);
+    const [markers, setMarkers] = useState<ReadonlyMap<DartThrow, DartboardSelection>>(() => new Map());
+    const [revision, setRevision] = useState(0);
+    const latestRevision = useRef(0);
+    const focusRevision = useRef(0);
+    const undoPress = useRef<{ context: X01InputContext | undefined; held: boolean; revision: number; focus: number } | null>(null);
+    const scoringPress = useRef<{ key: string; context: X01InputContext | undefined; revision: number; focus: number } | null>(null);
+    const summaryShown = useRef<string | null>(null);
 
     const currentPlayerId = currentLegState?.currentPlayerId;
-    const nameOf = (id: string) => players.find((p: Player) => p.id === id)?.name ?? 'Player';
-
-    const dartsThrown = currentLegState?.turnDarts.length ?? 0;
-    const dartsLeft = 3 - dartsThrown;
-
-    const turnTotal = useMemo(() => {
-        if (!currentLegState) return 0;
-        return currentLegState.turnDarts.reduce((sum: number, d) => sum + d.score, 0);
-    }, [currentLegState?.turnDarts]);
-
+    const matchId = currentMatch?.id;
+    const context = useMemo<X01InputContext | undefined>(() => (
+        matchId && displayedLegId && currentPlayerId && currentLegState
+            ? { matchId, legId: displayedLegId, playerId: currentPlayerId, legSnapshot: currentLegState }
+            : undefined
+    ), [matchId, displayedLegId, currentPlayerId, currentLegState]);
+    const selectionKey = useMemo(() => ({ context, revision, headerHeight, visitHeight }), [context, revision, headerHeight, visitHeight]);
+    const measured = viewport.width > 0 && headerHeight > 0 && visitHeight > 0;
+    const roomy = viewport.height >= 700;
+    const boardSize = measured ? fitBoardDiameter(
+        Math.min(viewport.width, 620) - 2 * contentPadding,
+        viewport.height - headerHeight - visitHeight - 2 * (contentPadding + contentGap),
+    ) : undefined;
+    const turnDarts = currentLegState?.turnDarts ?? emptyTurn;
+    const nameOf = (id: string) => players.find(p => p.id === id)?.name ?? 'Player';
+    const dartsLeft = Math.max(0, 3 - turnDarts.length);
     const remaining = currentLegState?.scoresByPlayer?.[currentPlayerId ?? ''] ?? 0;
-    const turnLocked = (currentLegState?.turnDarts.length ?? 0) >= 3;
-    const canUndo = (currentLegState?.turnDarts.length ?? 0) > 0 || (currentLegState?.visits.length ?? 0) > 0;
-    const showEndEarly = !!currentLegState && currentLegState.turnDarts.length > 0 && currentLegState.turnDarts.length < 3;
+    const turnLocked = !context || dartsLeft === 0;
+    const canUndo = turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0;
+    const canEnd = turnDarts.length > 0 && dartsLeft > 0;
+
+    useLayoutEffect(() => () => { focusRevision.current++; }, [focused]);
+    useLayoutEffect(() => {
+        setMarkers(current => {
+            const editable = new Map(turnDarts.flatMap(dart => {
+                const marker = current.get(dart);
+                return marker ? [[dart, marker] as const] : [];
+            }));
+            return editable.size === current.size ? current : editable;
+        });
+    }, [turnDarts]);
 
     const checkoutAdvice = useMemo(() => {
         if (!currentLegState || !currentPlayerId) return null;
@@ -146,208 +206,273 @@ export default function ScoreboardScreen({ navigation }: Props) {
         );
     }
 
-    const handleResult = (result: ReturnType<typeof addDart>) => {
-        if (result.matchFinished && result.matchId) navigation.replace('MatchSummary', { matchId: result.matchId });
-    };
-    const recordDart = (segment: number, selectedMultiplier: DartMultiplier) => {
-        if (displayedLegId) handleResult(addDart(segment, selectedMultiplier, displayedLegId));
-    };
-
-    const pushNumber = (segment: number) => {
-        if (segment === 25 && multiplier === 3) {
-            showAlert('Not possible', 'There is no Triple Bull. Use 25 or Bull.');
-            return;
+    const handleResult = (result: X01InputResult) => {
+        if (result.outcome === 'match-completed' && result.matchId && summaryShown.current !== result.matchId) {
+            summaryShown.current = result.matchId;
+            navigation.replace('MatchSummary', { matchId: result.matchId });
         }
-        if (turnLocked) return;
-        recordDart(segment, multiplier);
+    };
+    const cancelPending = () => {
+        latestRevision.current++;
+        setRevision(latestRevision.current);
+    };
+    const recordDart = (input: DetailedDartInput, captured: X01InputContext, selection?: DartboardSelection) => {
+        if (!navigation.isFocused()) return;
+        const result = recordDetailedDart(input, captured);
+        if (result.outcome === 'dart-recorded' && selection) {
+            const editable = result.state.currentLegState?.turnDarts;
+            const accepted = editable?.[editable.length - 1];
+            if (accepted) setMarkers(current => new Map(current).set(accepted, selection));
+        }
+        handleResult(result);
+    };
+    const beginSelection = () => {
+        if (!context || turnLocked || method !== 'dartboard' || !focused
+            || !navigation.isFocused() || revision !== latestRevision.current) return null;
+        const focusAtStart = focusRevision.current;
+        return singleDartSubmission(({ input, selection }) => {
+            if (revision === latestRevision.current && focusAtStart === focusRevision.current) {
+                recordDart(input, context, selection);
+            }
+        });
+    };
+    const pushKeypadDart = (landing: DartLanding, captured: X01InputContext) => {
+        recordDart({ kind: 'dart', source: 'keypad', landing }, captured);
         setMultiplier(1);
     };
-
-    const pushMiss = () => pushNumber(0);
-    const push25 = () => { if (!turnLocked) { recordDart(25, 1); setMultiplier(1); } };
-    const pushBull = () => { if (!turnLocked) { recordDart(25, 2); setMultiplier(1); } };
-
-    const undoWholeTurn = () => {
-        const st = useGameStore.getState().currentLegState;
-        if (!st) return;
-        if (st.turnDarts.length === 0) useGameStore.getState().undoDart();
-        for (let i = 0; i < 3; i++) {
-            const now = useGameStore.getState().currentLegState;
-            if (!now || now.turnDarts.length === 0) break;
-            useGameStore.getState().undoDart();
+    const capturePress = (key: string, submit: (captured: X01InputContext) => void) => ({
+        ...pressStart(() => {
+            scoringPress.current = { key, context, revision, focus: focusRevision.current };
+        }),
+        onPress: (event: GestureResponderEvent) => {
+            const press = scoringPress.current;
+            scoringPress.current = null;
+            if (!press && isUnpairedPointerClick(event)) return;
+            const captured = press ? press.context : context;
+            if (!captured || revision !== latestRevision.current || !navigation.isFocused()) return;
+            if (press && (press.key !== key || press.revision !== revision || press.focus !== focusRevision.current)) return;
+            submit(captured);
+        },
+    });
+    const onUndo = (whole: boolean, event: GestureResponderEvent) => {
+        const press = undoPress.current;
+        if (press?.held) {
+            if (!whole) undoPress.current = null;
+            return;
         }
+        if (!press && (whole || isUnpairedPointerClick(event))) return;
+        const captured = press ? press.context : context;
+        undoPress.current = whole ? { context: captured, held: true, revision, focus: focusRevision.current } : null;
+        if (revision !== latestRevision.current || (press && (press.revision !== revision || press.focus !== focusRevision.current))) return;
+        cancelPending();
+        if (captured && navigation.isFocused()) undoDart(captured, whole);
     };
 
     const accent = multiplierColor(multiplier, theme);
+    const headToHead = currentMatch.playerIds.length === 2;
+    const editableMarkers = turnDarts.flatMap((dart, index) => {
+        const selection = markers.get(dart);
+        return selection ? [{ index, selection }] : [];
+    });
 
     return (
-        <View style={styles.screen}>
-            <View style={styles.topRow}>
-                <View style={{ gap: 2 }}>
-                    <Text style={styles.title}>Scoreboard</Text>
-                    <Text style={styles.subtitle}>Throwing: <Text style={styles.bold}>{nameOf(currentPlayerId)}</Text></Text>
-                </View>
-                <View style={styles.turnBox}>
-                    <Text style={styles.turnLabel}>Turn</Text>
-                    <Text style={styles.turnValue}>{turnTotal}</Text>
-                </View>
-            </View>
-
-            <ThemedCard style={styles.card}>
-                {currentMatch.playerIds.map((pid: string, idx: number) => {
-                    const isTurn = pid === currentLegState.currentPlayerId;
-                    const avg = getLegAverage(currentLegState, pid).toFixed(1);
-                    return (
-                        <View key={pid}>
-                            <View style={styles.playerLine}>
-                                <View style={{ flex: 1 }}>
-                                    <Text style={[styles.playerName, isTurn && { color: theme.accent }]} numberOfLines={1}>{nameOf(pid)}</Text>
-                                    <Text style={styles.playerMeta}>Avg {avg}</Text>
-                                </View>
-                                <Text style={[styles.remaining, isTurn && { color: theme.accent }]}>{currentLegState.scoresByPlayer[pid]}</Text>
+        <SafeAreaView style={styles.screen} edges={['left', 'right', 'bottom']}>
+            <ScrollView style={styles.screen} contentContainerStyle={styles.content} scrollEnabled={!selecting}
+                onLayout={({ nativeEvent: { layout } }) => {
+                    const width = Math.floor(layout.width);
+                    const height = Math.floor(layout.height);
+                    setViewport(current => current.width === width && current.height === height ? current : { width, height });
+                }}>
+                <View style={styles.header} onLayout={event => setHeaderHeight(Math.ceil(event.nativeEvent.layout.height))}>
+                    <View style={[styles.scores, roomy && styles.roomyScores, headToHead && styles.headToHead]}>
+                        <View style={[styles.playerLine, headToHead && styles.primaryPlayer]}>
+                            <View style={styles.playerInfo}>
+                                <Text style={styles.playerMeta}>Leg {currentMatch.legs.length + 1} · Best of {currentMatch.bestOfLegs ?? 1}</Text>
+                                <Text style={styles.activeName} numberOfLines={1}>{nameOf(currentPlayerId)}</Text>
+                                <Text style={styles.playerMeta}>{legWins[currentPlayerId] ?? 0} leg wins · Avg {getLegAverage(currentLegState, currentPlayerId).toFixed(1)}</Text>
                             </View>
-                            {idx !== currentMatch.playerIds.length - 1 && <View style={styles.sep} />}
+                            <Text testID="x01-remaining" accessibilityLabel={`${remaining} remaining`} style={styles.activeRemaining}>{remaining}</Text>
                         </View>
-                    );
-                })}
-            </ThemedCard>
-
-            <ThemedCard style={styles.card}>
-                <View style={styles.turnArea}>
-                    <View style={styles.turnSlots}>
-                        {[0, 1, 2].map((i: number) => {
-                            const d = currentLegState.turnDarts[i];
-                            return (
-                                <View key={i} style={[styles.turnSlot, d ? { borderColor: theme.accent } : null]}>
-                                    <Text style={styles.turnSlotTop}>{d ? formatDart(d) : '—'}</Text>
-                                    <Text style={styles.turnSlotBottom}>{d ? `${d.score}` : ''}</Text>
-                                </View>
-                            );
-                        })}
+                        {currentMatch.playerIds.length > 1 && (
+                            <View style={[styles.opponents, headToHead && styles.headToHeadOpponent]}>
+                                {currentMatch.playerIds.filter(pid => pid !== currentPlayerId).map(pid => (
+                                    <View key={pid} style={styles.opponent}>
+                                        <View style={styles.playerInfo}>
+                                            <Text style={styles.playerName} numberOfLines={1}>{nameOf(pid)}</Text>
+                                            <Text style={styles.playerMeta}>{legWins[pid] ?? 0}W · {getLegAverage(currentLegState, pid).toFixed(1)} avg</Text>
+                                        </View>
+                                        <Text style={styles.remaining}>{currentLegState.scoresByPlayer[pid]}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        )}
                     </View>
-                    <View style={styles.actionsRow}>
-                        <MiniButton label="Undo" onPress={undoDart} onLongPress={undoWholeTurn} disabled={!canUndo} variant="outline" />
-                        {showEndEarly && <MiniButton label="End" onPress={() => { if (displayedLegId) handleResult(endTurn(displayedLegId)); }} variant="primary" />}
-                    </View>
-                </View>
 
-                {checkoutAdvice && (
-                    <Pressable onPress={openTipDetails} style={({ pressed }) => [styles.tipBar, pressed && { opacity: 0.88 }]}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
+                    {checkoutAdvice && (
+                        <Pressable accessibilityRole="button" accessibilityHint="Show route details"
+                            onPress={openTipDetails} style={({ pressed }) => [styles.tipBar, pressed && { opacity: 0.88 }]}>
                             <Text style={styles.tipTitle}>{checkoutAdvice.kind === 'checkout' ? 'Checkout' : 'Setup'}</Text>
-                            <Text style={styles.tipTap}>Tap</Text>
-                        </View>
-                        <Text style={styles.tipLine} numberOfLines={1}>
-                            {checkoutAdvice.kind === 'checkout'
-                                ? checkoutAdvice.route.join(' → ')
-                                : checkoutAdvice.setup
-                                    ? `Aim ${checkoutAdvice.setup.aim} → leave ${checkoutAdvice.setup.leaves}`
-                                    : checkoutAdvice.message}
-                        </Text>
-                        <Text style={styles.tipLine2} numberOfLines={1}>Rem {remaining} • {dartsLeft} dart{dartsLeft === 1 ? '' : 's'} left</Text>
-                    </Pressable>
-                )}
-            </ThemedCard>
-
-            <View style={styles.multRow}>
-                {([1, 2, 3] as DartMultiplier[]).map((m: DartMultiplier) => {
-                    const selected = multiplier === m;
-                    const col = multiplierColor(m, theme);
-                    const selectedText = m === 1 ? theme.background : m === 2 ? theme.onAccent : theme.onDanger;
-                    const label = m === 1 ? 'S' : m === 2 ? 'D' : 'T';
-                    return (
-                        <Pressable
-                            key={m}
-                            onPress={() => setMultiplier(m)}
-                            style={({ pressed }) => [styles.multBtn, { borderColor: col }, selected && { backgroundColor: col, borderColor: col }, pressed && { opacity: 0.9 }]}
-                        >
-                            <Text style={[styles.multText, selected && { color: selectedText }]}>{label}</Text>
-                            <Text style={[styles.multSub, selected && { color: selectedText }]}>{m === 1 ? 'Single' : m === 2 ? 'Double' : 'Triple'}</Text>
+                            <Text style={styles.tipLine} numberOfLines={1}>
+                                {checkoutAdvice.kind === 'checkout'
+                                    ? checkoutAdvice.route.join(' → ')
+                                    : checkoutAdvice.setup
+                                        ? `Aim ${checkoutAdvice.setup.aim} → leave ${checkoutAdvice.setup.leaves}`
+                                        : checkoutAdvice.message}
+                            </Text>
                         </Pressable>
-                    );
-                })}
-            </View>
+                    )}
 
-            <View style={styles.pad}>
-                {numberRows.map((row: number[], idx: number) => (
-                    <View key={idx} style={styles.padRow}>
-                        {row.map((n: number) => (
-                            <Pressable
-                                key={n}
-                                onPress={() => pushNumber(n)}
-                                style={({ pressed }) => [styles.key, turnLocked && styles.keyDisabled, { borderColor: multiplier === 1 ? theme.border : accent }, pressed && !turnLocked ? { opacity: 0.85 } : null]}
-                                disabled={turnLocked}
-                            >
-                                <Text style={[styles.keyTop, turnLocked && styles.keyTextDisabled]}>{n}</Text>
-                                <Text style={[styles.keyBottom, turnLocked && styles.keyTextDisabled]}>{scoreFor(n, multiplier)}</Text>
-                            </Pressable>
-                        ))}
+                    <View style={styles.inputToolbar}>
+                        <View style={styles.methodGroup}>
+                            <InputModeSelector compact label="Scoring input" options={methods} value={method} onChange={next => {
+                                if (next === method) return;
+                                cancelPending();
+                                setMethod(next);
+                            }} />
+                        </View>
+                        {method === 'dartboard' && (
+                            <View style={styles.modeGroup}>
+                                <DartboardInputModeSelector compact mode={mode} onChange={next => {
+                                    if (next === mode) return;
+                                    cancelPending();
+                                    setMode(next);
+                                }} />
+                            </View>
+                        )}
                     </View>
-                ))}
-
-                <View style={styles.padRow}>
-                    <Pressable onPress={pushMiss} style={({ pressed }) => [styles.key, styles.keyMiss, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
-                        <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.foreground }]}>MISS</Text>
-                        <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.foreground }]}>0</Text>
-                    </Pressable>
-                    <Pressable onPress={push25} style={({ pressed }) => [styles.key, styles.key25, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
-                        <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
-                        <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
-                    </Pressable>
-                    <Pressable onPress={pushBull} style={({ pressed }) => [styles.key, styles.keyBull, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
-                        <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>BULL</Text>
-                        <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>50</Text>
-                    </Pressable>
                 </View>
-            </View>
 
-            <Text style={styles.footerHint}>Turns auto-end after 3 darts or bust. Hold Undo = clear turn.</Text>
-        </View>
+                {method === 'dartboard' ? (
+                    focused && (
+                        <View style={[styles.boardStage, !measured && styles.measuring]}>
+                            <VisualDartboard mode={mode} disabled={turnLocked} markers={editableMarkers}
+                                size={boardSize} viewport={viewport} showInstructions={false}
+                                selectionKey={selectionKey} beginSelection={beginSelection} onSelectingChange={setSelecting} />
+                        </View>
+                    )
+                ) : (
+                    <View style={styles.pad}>
+                        <View style={styles.multRow}>
+                            {([1, 2, 3] as DartMultiplier[]).map((m: DartMultiplier) => {
+                                const selected = multiplier === m;
+                                const col = multiplierColor(m, theme);
+                                const selectedText = m === 1 ? theme.background : m === 2 ? theme.onAccent : theme.onDanger;
+                                const label = m === 1 ? 'S' : m === 2 ? 'D' : 'T';
+                                return (
+                                    <Pressable
+                                        key={m}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={m === 1 ? 'Single multiplier' : m === 2 ? 'Double multiplier' : 'Treble multiplier'}
+                                        onPress={() => setMultiplier(m)}
+                                        style={({ pressed }) => [styles.multBtn, { borderColor: col }, selected && { backgroundColor: col, borderColor: col }, pressed && { opacity: 0.9 }]}
+                                    >
+                                        <Text style={[styles.multText, selected && { color: selectedText }]}>{label}</Text>
+                                        <Text style={[styles.multSub, selected && { color: selectedText }]}>{m === 1 ? 'Single' : m === 2 ? 'Double' : 'Triple'}</Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+
+                        {numberRows.map((row, idx) => (
+                            <View key={idx} style={styles.padRow}>
+                                {row.map(n => (
+                                    <Pressable
+                                        key={n}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Score ${n}`}
+                                        {...capturePress(`number-${n}`, captured => pushKeypadDart({ kind: 'number', segment: n, multiplier }, captured))}
+                                        style={({ pressed }) => [styles.key, turnLocked && styles.keyDisabled, { borderColor: multiplier === 1 ? theme.border : accent }, pressed && !turnLocked ? { opacity: 0.85 } : null]}
+                                        disabled={turnLocked}
+                                    >
+                                        <Text style={[styles.keyTop, turnLocked && styles.keyTextDisabled]}>{n}</Text>
+                                        <Text style={[styles.keyBottom, turnLocked && styles.keyTextDisabled]}>{computeDartScore(n, multiplier)}</Text>
+                                    </Pressable>
+                                ))}
+                            </View>
+                        ))}
+
+                        <View style={styles.padRow}>
+                            <Pressable accessibilityRole="button" accessibilityLabel="25"
+                                {...capturePress('outer-bull', captured => pushKeypadDart({ kind: 'bull', multiplier: 1 }, captured))}
+                                style={({ pressed }) => [styles.key, styles.key25, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
+                                <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
+                                <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
+                            </Pressable>
+                            <Pressable accessibilityRole="button" accessibilityLabel="Bull"
+                                {...capturePress('bull', captured => pushKeypadDart({ kind: 'bull', multiplier: 2 }, captured))}
+                                style={({ pressed }) => [styles.key, styles.keyBull, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
+                                <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>BULL</Text>
+                                <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>50</Text>
+                            </Pressable>
+                        </View>
+                    </View>
+                )}
+
+                <View style={[styles.visitPanel, roomy && styles.roomyVisit]} onLayout={event => setVisitHeight(Math.ceil(event.nativeEvent.layout.height))}>
+                    <DartboardVisitCards compact={!roomy} darts={turnDarts.map(dart => ({ notation: formatDart(dart), score: dart.score }))} />
+                    <View style={styles.actionsRow}>
+                        <MiniButton label="Miss" disabled={turnLocked} {...capturePress('miss', captured => {
+                            cancelPending();
+                            recordDart({ kind: 'dart', source: method, landing: { kind: 'miss' } }, captured);
+                            if (method === 'keypad') setMultiplier(1);
+                        })} />
+                        <MiniButton label="Undo" disabled={!canUndo}
+                            {...pressStart(() => { undoPress.current = { context, held: false, revision, focus: focusRevision.current }; })}
+                            onPress={event => onUndo(false, event)} onLongPress={event => onUndo(true, event)} />
+                        <MiniButton label="End Turn" disabled={!canEnd} variant="primary" {...capturePress('end', captured => {
+                            cancelPending();
+                            handleResult(endTurn(captured.legId, captured));
+                        })} />
+                    </View>
+                </View>
+            </ScrollView>
+        </SafeAreaView>
     );
 }
 
 const createStyles = (theme: ThemeTokens) => StyleSheet.create({
-    screen: { flex: 1, backgroundColor: theme.background, padding: 12, gap: 8 },
+    screen: { flex: 1, backgroundColor: theme.background },
+    content: { flexGrow: 1, width: '100%', maxWidth: 620, alignSelf: 'center', padding: contentPadding, gap: contentGap },
+    header: { gap: contentGap },
+    inputToolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    methodGroup: { flexBasis: 122, flexGrow: 2 },
+    modeGroup: { flexBasis: 174, flexGrow: 3 },
+    boardStage: { flexGrow: 1, justifyContent: 'center' },
+    visitPanel: { borderRadius: 12, padding: 8, gap: 7, backgroundColor: theme.surface },
+    roomyVisit: { padding: 12, gap: 9 },
+    measuring: { opacity: 0 },
     center: { backgroundColor: theme.background, flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
-    topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },
-    title: { fontSize: 20, fontWeight: '900', color: theme.foreground },
-    subtitle: { fontSize: 13, color: theme.muted },
-    bold: { fontWeight: '900', color: theme.foreground },
-    turnBox: { alignItems: 'flex-end' },
-    turnLabel: { fontSize: 12, color: theme.muted, fontWeight: '800' },
-    turnValue: { fontSize: 22, fontWeight: '900', color: theme.foreground },
-    card: { borderWidth: 1, borderColor: theme.border, borderRadius: 14, padding: 10, backgroundColor: theme.surface },
-    sep: { height: 1, backgroundColor: theme.border, marginVertical: 8 },
-    playerLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    playerName: { fontSize: 15, fontWeight: '900', color: theme.foreground },
-    playerMeta: { fontSize: 12, color: theme.muted, marginTop: 2 },
-    remaining: { fontSize: 20, fontWeight: '900', color: theme.foreground },
-    turnArea: { gap: 10 },
-    turnSlots: { flexDirection: 'row', gap: 8 },
-    turnSlot: { flex: 1, borderWidth: 1, borderColor: theme.border, borderRadius: 12, paddingVertical: 8, alignItems: 'center', backgroundColor: theme.surface },
-    turnSlotTop: { fontSize: 14, fontWeight: '900', color: theme.foreground },
-    turnSlotBottom: { fontSize: 12, fontWeight: '800', color: theme.muted, marginTop: 2 },
-    actionsRow: { flexDirection: 'row', gap: 8, justifyContent: 'flex-end' },
-    miniBtn: { borderColor: theme.border, borderWidth: 1, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', minWidth: 88 },
+    scores: { paddingHorizontal: 6, paddingVertical: 5, gap: 6 },
+    roomyScores: { paddingVertical: 10 },
+    headToHead: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
+    primaryPlayer: { flex: 2, minWidth: 0 },
+    headToHeadOpponent: { flex: 1, minWidth: 0, borderTopWidth: 0, paddingLeft: 4, alignItems: 'center' },
+    playerLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    opponents: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 3 },
+    opponent: { minWidth: 82, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4 },
+    playerInfo: { flex: 1, minWidth: 0 },
+    activeName: { fontSize: 18, fontWeight: '900', color: theme.foreground },
+    activeRemaining: { fontSize: 52, lineHeight: 57, fontWeight: '900', fontVariant: ['tabular-nums'], color: theme.accent },
+    playerName: { fontSize: 13, fontWeight: '900', color: theme.foreground },
+    playerMeta: { fontSize: 11, color: theme.muted },
+    remaining: { fontSize: 17, fontWeight: '900', color: theme.foreground },
+    actionsRow: { flexDirection: 'row', gap: 6 },
+    miniBtn: { flexGrow: 1, minHeight: 44, borderColor: theme.border, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
     miniBtnText: { fontSize: 13, fontWeight: '900' },
-    tipBar: { marginTop: 10, borderWidth: 1, borderColor: theme.accent, backgroundColor: theme.selectedSurface, borderRadius: 14, paddingVertical: 8, paddingHorizontal: 10, gap: 2 },
+    tipBar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.surface, borderRadius: 8, paddingHorizontal: 8, gap: 6 },
     tipTitle: { fontSize: 12, fontWeight: '900', color: theme.accent },
-    tipTap: { fontSize: 11, fontWeight: '800', color: theme.muted },
-    tipLine: { fontSize: 13, fontWeight: '900', color: theme.foreground },
-    tipLine2: { fontSize: 12, fontWeight: '700', color: theme.muted },
-    multRow: { flexDirection: 'row', gap: 10 },
-    multBtn: { borderColor: theme.border, flex: 1, borderWidth: 1, borderRadius: 14, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.surface },
+    tipLine: { flex: 1, fontSize: 13, fontWeight: '900', color: theme.foreground },
+    multRow: { flexDirection: 'row', gap: 6 },
+    multBtn: { borderColor: theme.border, flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.surface },
     multText: { fontSize: 16, fontWeight: '900', color: theme.foreground },
     multSub: { marginTop: 2, fontSize: 11, fontWeight: '800', color: theme.muted },
-    pad: { flex: 1, gap: 8, marginTop: 2 },
-    padRow: { flexDirection: 'row', gap: 8, flex: 1 },
-    key: { flex: 1, borderWidth: 1, borderColor: theme.border, borderRadius: 14, backgroundColor: theme.surfaceRaised, alignItems: 'center', justifyContent: 'center', paddingVertical: 8 },
+    pad: { flexGrow: 1, justifyContent: 'center', gap: 6 },
+    padRow: { flexDirection: 'row', gap: 6 },
+    key: { flex: 1, minHeight: 44, borderWidth: 1, borderColor: theme.border, borderRadius: 10, backgroundColor: theme.surfaceRaised, alignItems: 'center', justifyContent: 'center', paddingVertical: 4 },
     keyDisabled: { backgroundColor: theme.disabledSurface, borderColor: theme.border },
     keyTextDisabled: { color: theme.disabledForeground },
     keyTop: { fontSize: 16, fontWeight: '900', color: theme.foreground },
     keyBottom: { marginTop: 2, fontSize: 12, fontWeight: '800', color: theme.muted },
-    keyMiss: { backgroundColor: theme.surfaceRaised, borderColor: theme.border },
     key25: { backgroundColor: theme.success, borderColor: theme.success },
     keyBull: { backgroundColor: theme.danger, borderColor: theme.danger },
-    footerHint: { textAlign: 'center', fontSize: 11, color: theme.muted },
 });

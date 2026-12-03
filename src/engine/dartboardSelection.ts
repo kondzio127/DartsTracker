@@ -1,4 +1,4 @@
-import { DARTBOARD_BANDS, DARTBOARD_SECTORS, hitTestDartboard, toDartboardInput } from './dartboardGeometry';
+import { hitTestDartboard, toDartboardInput } from './dartboardGeometry';
 import type { DartboardHit } from './dartboardGeometry';
 import { validateDetailedDartInput } from './scoringValidation';
 import type { BoardTarget, DetailedDartInput } from '../types/scoring';
@@ -8,9 +8,18 @@ export type DartboardPoint = { x: number; y: number };
 type ScoringRegion = Extract<DartboardHit, { kind: 'hit' }>['region'];
 
 /** Selection coordinates position a marker on screen. */
-export type DartboardVisitDart =
-    | { input: DetailedDartInput & { landing: BoardTarget }; selection: DartboardPoint & { region: ScoringRegion } }
-    | { input: DetailedDartInput; selection: null };
+export type DartboardSelection = DartboardPoint & { region: ScoringRegion };
+export type BoardDartSubmission = { input: DetailedDartInput; selection?: DartboardSelection };
+export type SubmitBoardDart = (dart: BoardDartSubmission) => void;
+
+export function singleDartSubmission(submit: SubmitBoardDart): SubmitBoardDart {
+    let consumed = false;
+    return dart => {
+        if (consumed) return;
+        consumed = true;
+        submit(dart);
+    };
+}
 
 export function normalizeDartboardPoint(x: number, y: number, width: number): DartboardPoint {
     const radius = width / 2;
@@ -24,36 +33,33 @@ export function scoringDartAt(point: DartboardPoint) {
     return { input: { ...input, landing: hit.landing }, selection: { ...point, region: hit.region } };
 }
 
-type AssistedOption = { label: string; dart: NonNullable<ReturnType<typeof scoringDartAt>> };
+type AssistedOption = { label: string; dart: BoardDartSubmission };
 
-function assistedOption(kind: ScoringRegion, angle: number, label: string): AssistedOption[] {
-    const index = DARTBOARD_BANDS.findIndex(band => band.kind === kind);
-    const inner = DARTBOARD_BANDS[index - 1]?.outerRadius ?? 0;
-    const radius = (inner + DARTBOARD_BANDS[index].outerRadius) / 2;
-    const dart = scoringDartAt({ x: radius * Math.sin(angle), y: -radius * Math.cos(angle) });
-    return dart ? [{ label, dart }] : [];
+function assistedOption(label: string, landing: BoardTarget): AssistedOption[] {
+    const input: DetailedDartInput = { kind: 'dart', source: 'dartboard', landing };
+    return validateDetailedDartInput(input).valid ? [{ label, dart: { input } }] : [];
 }
 
-/** Assisted markers sit at the centre of the chosen scoring region. */
+/** The initial tap chooses the sector. The option supplies the observed landing without a point. */
 export function assistedSelectionAt(point: DartboardPoint) {
     const hit = hitTestDartboard(point.x, point.y);
     if (hit.kind !== 'hit') return null;
     if (hit.landing.kind === 'bull') {
         return {
             title: 'Choose bull score',
-            options: [...assistedOption('outer-bull', 0, '25'), ...assistedOption('bullseye', 0, '50')],
+            options: [
+                ...assistedOption('25', { kind: 'bull', multiplier: 1 }),
+                ...assistedOption('50', { kind: 'bull', multiplier: 2 }),
+            ],
         };
     }
     const { segment } = hit.landing;
-    const sector = DARTBOARD_SECTORS.find(candidate => candidate.segment === segment);
-    if (!sector) return null;
-    const angle = (sector.startAngle + sector.endAngle) / 2;
     return {
         title: `Choose a multiplier for ${segment}`,
         options: [
-            ...assistedOption('outer-single', angle, 'Single'),
-            ...assistedOption('double', angle, 'Double'),
-            ...assistedOption('treble', angle, 'Treble'),
+            ...assistedOption('Single', { kind: 'number', segment, multiplier: 1 }),
+            ...assistedOption('Double', { kind: 'number', segment, multiplier: 2 }),
+            ...assistedOption('Treble', { kind: 'number', segment, multiplier: 3 }),
         ],
     };
 }

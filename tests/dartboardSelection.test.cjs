@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  assistedSelectionAt, normalizeDartboardPoint, scoringDartAt, updatePrecisionGesture,
+  assistedSelectionAt, normalizeDartboardPoint, scoringDartAt, singleDartSubmission, updatePrecisionGesture,
 } = require('../build/engine-tests/src/engine/dartboardSelection.js');
 const { DARTBOARD_SEGMENT_ORDER, hitTestDartboard } = require('../build/engine-tests/src/engine/dartboardGeometry.js');
 const { validateDetailedDartInput, getLandingScore } = require('../build/engine-tests/src/engine/scoringValidation.js');
@@ -19,8 +19,10 @@ function checkDart(dart, landing, score) {
   assert.equal(validated.valid, true);
   assert.deepEqual(validated.value.intendedTarget, { kind: 'unknown' });
   assert.equal(getLandingScore(dart.input.landing), score);
-  assert.deepEqual(hitTestDartboard(dart.selection.x, dart.selection.y),
-    { kind: 'hit', region: dart.selection.region, landing });
+  if (dart.selection) {
+    assert.deepEqual(hitTestDartboard(dart.selection.x, dart.selection.y),
+      { kind: 'hit', region: dart.selection.region, landing });
+  }
 }
 
 test('direct selection converts the board centre and ignores every non-scoring point', () => {
@@ -43,6 +45,7 @@ test('assisted mode offers three valid landing choices for every numbered sector
     for (const [index, { dart }] of choice.options.entries()) {
       const multiplier = index + 1;
       checkDart(dart, { kind: 'number', segment, multiplier }, segment * multiplier);
+      assert.equal('selection' in dart, false);
     }
   }
 });
@@ -53,9 +56,22 @@ test('either bull region offers 25 and 50 while non-scoring points offer no choi
     assert.deepEqual(choice.options.map(option => option.label), ['25', '50']);
     for (const [index, { dart }] of choice.options.entries()) {
       checkDart(dart, { kind: 'bull', multiplier: index + 1 }, (index + 1) * 25);
+      assert.equal('selection' in dart, false);
     }
   }
   for (const point of [rim, outside, invalid]) assert.equal(assistedSelectionAt(point), null);
+});
+
+test('a submission consumes itself before forwarding, even when reentered or invoked again', () => {
+  const dart = scoringDartAt(bull);
+  const calls = [];
+  const submit = singleDartSubmission(value => {
+    calls.push(value);
+    submit(value);
+  });
+  submit(dart);
+  submit(dart);
+  assert.deepEqual(calls, [dart]);
 });
 
 test('precision tracks one pointer and consumes its release exactly once', () => {

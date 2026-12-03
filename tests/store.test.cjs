@@ -115,6 +115,86 @@ async function restart() {
   await store.persist.rehydrate();
 }
 
+function displayedContext() {
+  const { currentMatch, currentLegId, currentLegState } = game();
+  return {
+    matchId: currentMatch.id, legId: currentLegId, playerId: currentLegState.currentPlayerId, legSnapshot: currentLegState,
+  };
+}
+
+const detailed = (source, landing) => ({ kind: 'dart', source, landing });
+const twenty = { kind: 'number', segment: 20, multiplier: 1 };
+
+test('guarded keypad-only, dartboard-only and mixed visits commit sequential inputs identically', () => {
+  for (const sources of [['keypad', 'keypad', 'keypad'], ['dartboard', 'dartboard', 'dartboard'], ['keypad', 'dartboard', 'keypad']]) {
+    start();
+    const outcomes = sources.map(source => game().recordDetailedDart(detailed(source, twenty), displayedContext()).outcome);
+    assert.deepEqual(outcomes, ['dart-recorded', 'dart-recorded', 'visit-completed']);
+    assert.equal(game().currentLegState.currentPlayerId, 'b');
+    assert.deepEqual(game().currentLegState.visits[0].scores, [20, 20, 20]);
+  }
+});
+
+test('a displayed snapshot is invalid after rotation, early End and an Undo that reopens the visit', () => {
+  for (const playerIds of [['a', 'b'], ['a']]) {
+    game().startMatch({ playerIds, startScore: 501 });
+    addDart(20, 1);
+    addDart(20, 1);
+    const beforeRotation = displayedContext();
+    const dart = detailed('dartboard', twenty);
+    assert.equal(game().recordDetailedDart(dart, beforeRotation).outcome, 'visit-completed');
+    assert.equal(game().currentLegId, beforeRotation.legId);
+    const afterRotation = displayedContext();
+    assert.equal(game().recordDetailedDart(dart, beforeRotation).outcome, 'stale-visit');
+    game().undoDart(afterRotation);
+    const reopened = game().currentLegState;
+    assert.equal(reopened.turnDarts.length, 3);
+    assert.equal(game().recordDetailedDart(dart, beforeRotation).outcome, 'stale-visit');
+    assert.equal(game().recordDetailedDart(dart, afterRotation).outcome, 'stale-visit');
+    game().undoDart(afterRotation);
+    assert.equal(game().currentLegState, reopened);
+    game().undoDart(displayedContext());
+    const early = displayedContext();
+    assert.equal(game().endTurn(early.legId, early).outcome, 'visit-completed');
+    assert.deepEqual(game().currentLegState.visits[0].scores, [20, 20]);
+    assert.equal(game().endTurn(early.legId, early).outcome, 'stale-visit');
+    assert.equal(game().recordDetailedDart(dart, early).outcome, 'stale-visit');
+  }
+});
+
+test('detailed busts restore score and double/bull checkouts reject events from the completed leg', () => {
+  for (const source of ['keypad', 'dartboard']) {
+    start(40);
+    const bust = game().recordDetailedDart(detailed(source, { ...twenty, multiplier: 3 }), displayedContext());
+    assert.equal(bust.outcome, 'visit-completed');
+    assert.equal(game().currentLegState.visits[0].isBust, true);
+    assert.equal(game().currentLegState.scoresByPlayer.a, 40);
+    for (const [score, landing] of [[40, { ...twenty, multiplier: 2 }], [50, { kind: 'bull', multiplier: 2 }]]) {
+      game().startMatch({ playerIds: ['a', 'b'], startScore: score, bestOfLegs: 3 });
+      const context = displayedContext();
+      assert.equal(game().recordDetailedDart(detailed(source, landing), context).outcome, 'leg-completed');
+      assert.equal(game().currentLegState.currentPlayerId, 'b');
+      assert.equal(game().recordDetailedDart(detailed(source, landing), context).outcome, 'stale-leg');
+    }
+  }
+});
+
+test('mixed unfinished visits round-trip in the existing envelope without input or marker fields', async () => {
+  start();
+  game().recordDetailedDart(detailed('keypad', twenty), displayedContext());
+  game().recordDetailedDart(detailed('dartboard', { kind: 'bull', multiplier: 1 }), displayedContext());
+  const oldContext = displayedContext();
+  const saved = JSON.parse(mock.values.get('darts-tracker-store-v1'));
+  assert.equal(saved.version, 4);
+  assert.deepEqual(saved.state.currentLegState.turnDarts, [
+    { segment: 20, multiplier: 1, score: 20 }, { segment: 25, multiplier: 1, score: 25 },
+  ]);
+  await restart();
+  assert.equal(game().recordDetailedDart(detailed('dartboard', twenty), oldContext).outcome, 'stale-visit');
+  game().undoDart(displayedContext());
+  assert.deepEqual(game().currentLegState.turnDarts, [{ segment: 20, multiplier: 1, score: 20 }]);
+});
+
 test('partial turns and early End retain exact darts and score', () => {
   start();
   addDart(20, 3);

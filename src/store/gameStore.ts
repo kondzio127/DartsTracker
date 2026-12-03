@@ -24,11 +24,35 @@ import {
 } from '../engine/aroundTheClock';
 
 import { completeX01LegIfNeeded, endX01Turn, recordX01Dart, X01OperationResult } from '../application/x01Operations';
+import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
 
 const uuid = () => Math.random().toString(36).slice(2);
 const DARTS_PER_TURN = 3;
 const operationMetadata = () => ({ visitId: uuid(), nextLegId: uuid(), now: new Date().toISOString() });
+
+/** In-memory identity of the editable visit as displayed when input begins. */
+export type X01InputContext = Readonly<{
+    matchId: string;
+    legId: string;
+    playerId: string;
+    legSnapshot: X01LegState;
+}>;
+
+export type X01InputResult = X01OperationResult | {
+    state: X01ApplicationState;
+    outcome: 'stale-visit';
+    matchFinished: false;
+    matchId?: undefined;
+};
+
+function staleInput(state: X01ApplicationState, context: X01InputContext): X01InputResult | undefined {
+    if (state.currentLegId !== context.legId) return { state, outcome: 'stale-leg', matchFinished: false };
+    if (state.currentMatch?.id !== context.matchId || state.currentLegState !== context.legSnapshot
+        || state.currentLegState?.currentPlayerId !== context.playerId) {
+        return { state, outcome: 'stale-visit', matchFinished: false };
+    }
+}
 
 function inferRemainingBefore(v: any): number {
     if (typeof v?.remainingBefore === 'number') return v.remainingBefore;
@@ -121,8 +145,9 @@ interface GameState {
     deleteMatch: (matchId: string) => void;
 
     addDart: (segment: number, multiplier: DartMultiplier, expectedLegId?: string) => X01OperationResult;
-    undoDart: () => void;
-    endTurn: (expectedLegId: string) => X01OperationResult;
+    recordDetailedDart: (input: DetailedDartInput, context: X01InputContext) => X01InputResult;
+    undoDart: (context?: X01InputContext, wholeVisit?: boolean) => void;
+    endTurn: (expectedLegId: string, context?: X01InputContext) => X01InputResult;
 
     finishLegIfNeeded: () => { matchFinished: boolean; matchId?: string };
 
@@ -350,50 +375,64 @@ export const useGameStore = create<GameState>()(
                 return result;
             },
 
-            undoDart: () => {
-                const { currentLegState } = get();
+            recordDetailedDart: (input, context) => {
+                const state = get();
+                const blocked = staleInput(state, context);
+                if (blocked) return blocked;
+                const result = recordX01Dart(state, context.legId, input, operationMetadata());
+                if (result.state !== state) set(result.state);
+                return result;
+            },
+
+            undoDart: (context, wholeVisit = false) => {
+                const state = get();
+                const { currentLegState } = state;
+                if (context && staleInput(state, context)) return;
                 if (!currentLegState) return;
 
-                if (currentLegState.turnDarts.length > 0) {
+                if (currentLegState.turnDarts.length > 0 && !wholeVisit) {
                     set({ currentLegState: undoLastDart(currentLegState) });
                     return;
                 }
 
-                if (!currentLegState.visits || currentLegState.visits.length === 0) return;
-
-                const lastVisit: any = currentLegState.visits[currentLegState.visits.length - 1];
-                const remainingBefore = inferRemainingBefore(lastVisit);
-
-                const restoredTurnDarts =
-                    Array.isArray(lastVisit?.segments) && Array.isArray(lastVisit?.multipliers)
-                        ? (lastVisit.scores ?? []).map((s: number, i: number) => ({
-                            segment: lastVisit.segments[i] ?? 0,
-                            multiplier: (lastVisit.multipliers[i] ?? 1) as 1 | 2 | 3,
-                            score: s ?? 0,
+                let leg = currentLegState;
+                if (leg.turnDarts.length === 0) {
+                    const lastVisit = leg.visits?.[leg.visits.length - 1];
+                    if (!lastVisit) return;
+                    const remainingBefore = inferRemainingBefore(lastVisit);
+                    const { segments, multipliers } = lastVisit;
+                    const restoredTurnDarts = Array.isArray(segments) && Array.isArray(multipliers)
+                        ? (lastVisit.scores ?? []).map((score, index) => ({
+                            segment: segments[index] ?? 0,
+                            multiplier: multipliers[index] ?? 1,
+                            score: score ?? 0,
                         }))
-                        : (lastVisit.scores ?? []).map((s: number) => inferDartFromScore(s ?? 0));
-
-                const restoredRemaining = lastVisit.isBust ? remainingBefore : lastVisit.remainingAfter;
-
-                const newLegState: X01LegState = {
-                    ...currentLegState,
-                    visits: currentLegState.visits.slice(0, -1),
-                    currentPlayerId: lastVisit.playerId,
-                    winnerPlayerId: undefined,
-                    turnStartRemaining: remainingBefore,
-                    turnDarts: restoredTurnDarts,
-                    scoresByPlayer: {
-                        ...currentLegState.scoresByPlayer,
-                        [lastVisit.playerId]: restoredRemaining,
-                    },
-                };
-
-                set({ currentLegState: newLegState });
+                        : (lastVisit.scores ?? []).map(score => inferDartFromScore(score ?? 0));
+                    leg = {
+                        ...leg,
+                        visits: leg.visits.slice(0, -1),
+                        currentPlayerId: lastVisit.playerId,
+                        winnerPlayerId: undefined,
+                        turnStartRemaining: remainingBefore,
+                        turnDarts: restoredTurnDarts,
+                        scoresByPlayer: {
+                            ...leg.scoresByPlayer,
+                            [lastVisit.playerId]: lastVisit.isBust ? remainingBefore : lastVisit.remainingAfter,
+                        },
+                    };
+                }
+                if (wholeVisit) {
+                    for (const _dart of leg.turnDarts) leg = undoLastDart(leg);
+                }
+                if (leg !== currentLegState) set({ currentLegState: leg });
             },
 
-            endTurn: expectedLegId => {
-                const result = endX01Turn(get(), expectedLegId, operationMetadata());
-                if (result.state !== get()) set(result.state);
+            endTurn: (expectedLegId, context) => {
+                const state = get();
+                const blocked = context && staleInput(state, context);
+                if (blocked) return blocked;
+                const result = endX01Turn(state, expectedLegId, operationMetadata());
+                if (result.state !== state) set(result.state);
                 return result;
             },
 

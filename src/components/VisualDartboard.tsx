@@ -1,33 +1,36 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { GestureResponderEvent } from 'react-native';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, findNodeHandle, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, G, Line, Path, Text as SvgText } from 'react-native-svg';
 
-import { createDartboardMissInput, DARTBOARD_BANDS, DARTBOARD_SECTORS } from '../engine/dartboardGeometry';
+import { DARTBOARD_BANDS, DARTBOARD_SECTORS } from '../engine/dartboardGeometry';
 import { assistedSelectionAt, normalizeDartboardPoint, scoringDartAt, updatePrecisionGesture } from '../engine/dartboardSelection';
-import type { DartboardInputMode, DartboardPoint, DartboardVisitDart, PrecisionEvent, PrecisionGesture } from '../engine/dartboardSelection';
+import type {
+    DartboardInputMode, DartboardPoint, DartboardSelection, PrecisionEvent, PrecisionGesture, SubmitBoardDart,
+} from '../engine/dartboardSelection';
 import { getLandingScore } from '../engine/scoringValidation';
-import ThemedButton from '../theme/ThemedButton';
 import { useAppTheme } from '../theme/useAppTheme';
-import type { DartLanding } from '../types/scoring';
 import DartboardPrecisionSurface from './DartboardPrecisionSurface';
+import { landingLabel } from './DartboardVisitCards';
+import { magnifierCorner } from './dartboardLayout';
 
-export type { DartboardVisitDart } from '../engine/dartboardSelection';
-
-export const DARTBOARD_VISIT_LIMIT = 3;
+export type DartboardMarker = { index: number; selection: DartboardSelection };
 
 type Props = {
-    darts: readonly DartboardVisitDart[];
-    onAddDart: (dart: DartboardVisitDart) => void;
-    onUndo: () => void;
-    onReset: () => void;
-    mode?: DartboardInputMode;
+    markers: readonly DartboardMarker[];
+    disabled: boolean;
+    mode: DartboardInputMode;
+    selectionKey: unknown;
+    beginSelection: () => SubmitBoardDart | null;
     onSelectingChange?: (active: boolean) => void;
+    size?: number;
+    viewport?: { width: number; height: number };
+    showInstructions?: boolean;
 };
 
 const boardColors = {
     surround: '#252320', black: '#191815', cream: '#F0DBAE',
-    red: '#B83032', green: '#216C49', wire: '#E2CBA3', wireShadow: '#4C3D30',
+    red: '#B83032', green: '#216C49', wire: '#A6AAA8',
 };
 const faceRadius = DARTBOARD_BANDS[DARTBOARD_BANDS.length - 1].outerRadius;
 const viewBox = `${-faceRadius} ${-faceRadius} ${faceRadius * 2} ${faceRadius * 2}`;
@@ -47,6 +50,10 @@ function wedgePath(inner: number, outer: number, start: number, end: number) {
     const c = polarPoint(inner, end);
     const d = polarPoint(inner, start);
     return `M ${a.x} ${a.y} A ${outer} ${outer} 0 0 1 ${b.x} ${b.y} L ${c.x} ${c.y} A ${inner} ${inner} 0 0 0 ${d.x} ${d.y} Z`;
+}
+
+function circlePath(radius: number) {
+    return `M ${radius} 0 A ${radius} ${radius} 0 1 0 ${-radius} 0 A ${radius} ${radius} 0 1 0 ${radius} 0 Z`;
 }
 
 const wedges = DARTBOARD_BANDS.flatMap((band, bandIndex) => {
@@ -75,16 +82,30 @@ const sectorWires = DARTBOARD_SECTORS.map(({ startAngle }) => {
     const inner = polarPoint(outerBull.outerRadius, startAngle);
     const outer = polarPoint(scoringRadius, startAngle);
     return `M ${inner.x} ${inner.y} L ${outer.x} ${outer.y}`;
-}).join(' ');
+});
+
+const circularWires = ringWires.map(({ outerRadius }) => circlePath(outerRadius));
+// Stroke the compound path once so intersections share the same antialiasing pass.
+const wirePath = [...sectorWires, ...circularWires].join(' ');
+const darkSectors = DARTBOARD_SECTORS.filter((_, index) => index % 2 === 0).map(({ segment, startAngle, endAngle }) => {
+    const start = polarPoint(scoringRadius, startAngle);
+    const end = polarPoint(scoringRadius, endAngle);
+    return { segment, path: `M 0 0 L ${start.x} ${start.y} A ${scoringRadius} ${scoringRadius} 0 0 1 ${end.x} ${end.y} Z` };
+});
+const redRings = DARTBOARD_BANDS.flatMap(({ kind, outerRadius }, index) =>
+    kind === 'double' || kind === 'treble' ? [
+        circlePath(outerRadius), circlePath(DARTBOARD_BANDS[index - 1].outerRadius),
+    ] : [],
+).join(' ');
+const greenWedges = wedges.filter(wedge => wedge.fill === boardColors.green);
 
 type DartMarker = { index: number; point: DartboardPoint; badge: DartboardPoint };
 
-function placeMarkers(visit: readonly DartboardVisitDart[]) {
+function placeMarkers(visit: readonly DartboardMarker[]) {
     const markers: DartMarker[] = [];
     const badgeDistance = 0.137;
     const directionCount = 8;
-    visit.forEach(({ selection }, index) => {
-        if (!selection) return;
+    visit.forEach(({ selection, index }) => {
         const candidates = Array.from({ length: directionCount }, (_, step) => {
             const offset = polarPoint(badgeDistance, (1 + index * 3 + step) * Math.PI / 4);
             return { x: selection.x + offset.x, y: selection.y + offset.y };
@@ -97,30 +118,22 @@ function placeMarkers(visit: readonly DartboardVisitDart[]) {
     return markers;
 }
 
-function landingLabel(landing: DartLanding) {
-    if (landing.kind === 'miss') return 'Miss';
-    if (landing.kind === 'bull') return landing.multiplier === 2 ? 'Bull' : '25';
-    return ['S', 'D', 'T'][landing.multiplier - 1] + landing.segment;
-}
-
 const BoardFace = React.memo(function BoardFace() {
     return (
         <>
             <Circle r={faceRadius} fill={boardColors.surround} />
-            {wedges.map(({ region, segment, path, fill }) => (
-                <Path key={`${region}-${segment}`} d={path} fill={fill} />
+            {/* Paint adjoining colours over solid bases so their antialiased edges cannot expose the surround. */}
+            <Circle r={scoringRadius} fill={boardColors.cream} />
+            {darkSectors.map(({ segment, path }) => <Path key={segment} d={path} fill={boardColors.black} />)}
+            <Path d={redRings} fill={boardColors.red} fillRule="evenodd" />
+            {greenWedges.map(({ region, segment, path }) => (
+                <Path key={`${region}-${segment}`} d={path} fill={boardColors.green} />
             ))}
             <Circle r={outerBull.outerRadius} fill={boardColors.green} />
             <Circle r={bullseye.outerRadius} fill={boardColors.red} />
-            {[
-                { color: boardColors.wireShadow, width: 0.011 },
-                { color: boardColors.wire, width: 0.005 },
-            ].map(({ color, width }) => (
-                <G key={color} fill="none" stroke={color} strokeWidth={width}>
-                    <Path d={sectorWires} />
-                    {ringWires.map(({ kind, outerRadius }) => <Circle key={kind} r={outerRadius} />)}
-                </G>
-            ))}
+            <G testID="dartboard-wire-layer">
+                <Path d={wirePath} fill="none" stroke={boardColors.wire} strokeWidth={0.008} strokeLinecap="round" />
+            </G>
             {labels.map(({ segment, x, y }) => (
                 <SvgText key={segment} x={x} y={y + 0.033} fill={boardColors.cream}
                     fontFamily={numberFont} fontSize={0.093} fontWeight="700" textAnchor="middle">
@@ -131,8 +144,11 @@ const BoardFace = React.memo(function BoardFace() {
     );
 });
 
-function DartboardMagnifier({ point, boardWidth }: { point: DartboardPoint; boardWidth: number }) {
+type PrecisionPreview = { point: DartboardPoint; corner: ReturnType<typeof magnifierCorner> };
+
+function DartboardMagnifier({ point, corner, boardWidth }: PrecisionPreview & { boardWidth: number }) {
     const theme = useAppTheme();
+    const { fontScale } = useWindowDimensions();
     const { x, y } = point;
     const radius = magnifierSize / boardWidth / 2.6;
     const zoomBox = `${x - radius} ${y - radius} ${radius * 2} ${radius * 2}`;
@@ -142,8 +158,7 @@ function DartboardMagnifier({ point, boardWidth }: { point: DartboardPoint; boar
     return (
         <View testID="dartboard-magnifier" style={[
             styles.magnifier,
-            x > 0 ? { left: 8 } : { right: 8 },
-            y > 0 ? { top: 8 } : { bottom: 8 },
+            { [corner.horizontal]: 8, [corner.vertical]: 8 },
             { backgroundColor: theme.surface, borderColor: theme.accent },
         ]}>
             <Svg width={magnifierSize} height={magnifierSize} viewBox={zoomBox}>
@@ -157,75 +172,153 @@ function DartboardMagnifier({ point, boardWidth }: { point: DartboardPoint; boar
                     <Line x1={x} y1={y - crosshair} x2={x} y2={y + crosshair} />
                 </G>
             </Svg>
-            <Text testID="dartboard-precision-preview" accessibilityLiveRegion="polite"
-                style={[styles.preview, { color: theme.foreground }]}>
-                {landing ? `${landingLabel(landing)} · ${getLandingScore(landing)}` : 'Outside scoring area'}
+            <Text testID="dartboard-precision-preview" accessibilityLiveRegion="polite" numberOfLines={1}
+                style={[styles.preview, { color: theme.foreground, height: Math.ceil(18 * fontScale) + 8 }]}>
+                {landing ? `${landingLabel(landing)} · ${getLandingScore(landing)}` : 'No score'}
             </Text>
         </View>
     );
 }
 
-type AssistedSelection = NonNullable<ReturnType<typeof assistedSelectionAt>>;
+type AssistedSelection = NonNullable<ReturnType<typeof assistedSelectionAt>> & { submit: SubmitBoardDart };
 const magnifierSize = 110;
 
+function AssistedChooser({ selection, onCancel, onChoose }: {
+    selection: AssistedSelection;
+    onCancel: () => void;
+    onChoose: (dart: Parameters<SubmitBoardDart>[0]) => void;
+}) {
+    const theme = useAppTheme();
+    const heading = useRef<React.ElementRef<typeof Text>>(null);
+    const cancel = useRef<React.ElementRef<typeof Pressable>>(null);
+    return (
+        <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={onCancel}
+            onShow={() => {
+                if (Platform.OS === 'web') {
+                    requestAnimationFrame(() => cancel.current?.focus());
+                    return;
+                }
+                const node = findNodeHandle(heading.current);
+                if (node != null) AccessibilityInfo.setAccessibilityFocus(node);
+            }}>
+            <View style={styles.modal}>
+                <View aria-hidden style={StyleSheet.absoluteFill}
+                    onPointerDown={Platform.OS === 'web' ? event => event.preventDefault() : undefined} />
+                <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.sheetArea}>
+                    <View testID="dartboard-assisted-panel" accessibilityViewIsModal onAccessibilityEscape={onCancel}
+                        style={[styles.sheet, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                        <View style={styles.assistedHeader}>
+                            <Text ref={heading} accessible accessibilityRole="header"
+                                style={[styles.assistedTitle, { color: theme.foreground }]}>{selection.title}</Text>
+                            <Pressable ref={cancel} accessibilityRole="button" accessibilityLabel="Cancel" onPress={onCancel}
+                                style={[styles.cancel, { backgroundColor: theme.surfaceRaised }]}>
+                                <Text style={{ color: theme.foreground }}>Cancel</Text>
+                            </Pressable>
+                        </View>
+                        <View style={styles.controls}>
+                            {selection.options.map(({ label, dart }) => {
+                                const score = getLandingScore(dart.input.landing);
+                                return (
+                                    <Pressable key={label} accessibilityRole="button"
+                                        accessibilityLabel={`${label}, ${score} points`}
+                                        onPress={() => onChoose(dart)}
+                                        style={({ pressed }) => [styles.option, {
+                                            backgroundColor: theme.surfaceRaised, borderColor: theme.border,
+                                            opacity: pressed ? 0.82 : 1,
+                                        }]}>
+                                        <Text style={{ color: theme.foreground }}>{label}</Text>
+                                        {label !== String(score) && <Text style={[styles.optionScore, { color: theme.accent }]}>{score}</Text>}
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    </View>
+                </SafeAreaView>
+            </View>
+        </Modal>
+    );
+}
+
 export default function VisualDartboard({
-    darts, onAddDart, onUndo, onReset, mode = 'direct', onSelectingChange,
+    markers: acceptedMarkers, disabled, mode, selectionKey, beginSelection, onSelectingChange,
+    size, viewport, showInstructions = true,
 }: Props) {
     const theme = useAppTheme();
+    const window = useWindowDimensions();
     const [boardWidth, setBoardWidth] = useState(0);
-    const [precisionPoint, setPrecisionPoint] = useState<DartboardPoint | null>(null);
+    const [preview, setPreview] = useState<PrecisionPreview | null>(null);
     const precisionRef = useRef<PrecisionGesture | null>(null);
     const [assisted, setAssisted] = useState<AssistedSelection | null>(null);
     const assistedRef = useRef<AssistedSelection | null>(null);
-    useEffect(() => () => onSelectingChange?.(false), [onSelectingChange]);
-    const visit = darts.slice(0, DARTBOARD_VISIT_LIMIT);
-    const complete = visit.length === DARTBOARD_VISIT_LIMIT;
-    const last = visit[visit.length - 1];
-    const lastLanding = last?.input.landing;
-    const region = last?.selection?.region;
+    // Web uses only pointer events so compatibility mouse events cannot resubmit a touch.
+    const pressSubmission = useRef<{ submit: SubmitBoardDart; pointerId: number | string } | null>(null);
+    const precisionSubmission = useRef<SubmitBoardDart | null>(null);
+    useLayoutEffect(() => {
+        setPreview(null);
+        setAssisted(null);
+        return () => {
+            pressSubmission.current = null;
+            precisionSubmission.current = null;
+            assistedRef.current = null;
+            if (precisionRef.current) onSelectingChange?.(false);
+            precisionRef.current = null;
+        };
+    }, [disabled, mode, onSelectingChange, selectionKey]);
+    useLayoutEffect(() => {
+        if (!precisionRef.current) return;
+        precisionRef.current = null;
+        precisionSubmission.current = null;
+        setPreview(null);
+        onSelectingChange?.(false);
+    }, [boardWidth, size, viewport?.width, viewport?.height, window.width, window.height, onSelectingChange]);
+
+    const selection = acceptedMarkers[acceptedMarkers.length - 1]?.selection;
+    const lastLanding = selection && scoringDartAt(selection)?.input.landing;
+    const region = selection?.region;
     const highlightedWedge = lastLanding?.kind === 'number'
         ? wedges.find(wedge => wedge.segment === lastLanding.segment && wedge.region === region)
         : undefined;
     const highlightedBull = region === 'bullseye' ? bullseye : region === 'outer-bull' ? outerBull : undefined;
-    const total = visit.reduce((sum, dart) => sum + getLandingScore(dart.input.landing), 0);
-    const markers = placeMarkers(visit);
+    const markers = placeMarkers(acceptedMarkers);
 
-    function selectDart(event: GestureResponderEvent) {
-        if (complete) return;
-        let width = boardWidth;
-        let { locationX, locationY } = event.nativeEvent;
-        if (Platform.OS === 'web') {
-            // React Native Web's onPress receives a DOM click, including after a touch.
-            const click = event.nativeEvent as unknown as MouseEvent;
-            if (click.detail === 0) return;
-            const bounds = (event.currentTarget as unknown as HTMLElement).getBoundingClientRect();
-            width = bounds.width;
-            locationX = click.clientX - bounds.left;
-            locationY = click.clientY - bounds.top;
-        }
-        if (width <= 0) return;
-        const point = normalizeDartboardPoint(locationX, locationY, width);
+    function selectDart(point: DartboardPoint) {
+        const press = pressSubmission.current;
+        pressSubmission.current = null;
+        if (!press || disabled) return;
+        const { submit } = press;
         if (mode === 'assisted') {
             const selection = assistedSelectionAt(point);
             if (selection) {
-                assistedRef.current = selection;
-                setAssisted(selection);
+                const choice = { ...selection, submit };
+                assistedRef.current = choice;
+                setAssisted(choice);
             }
         } else {
             const dart = scoringDartAt(point);
-            if (dart) onAddDart(dart);
+            if (dart) submit(dart);
         }
     }
 
     function handlePrecision(event: PrecisionEvent) {
         const previous = precisionRef.current;
-        if (complete && event.kind === 'start') return false;
+        if (disabled && event.kind === 'start') return false;
         const { gesture, dart } = updatePrecisionGesture(previous, event);
         if (gesture === previous) return false;
+        if (!previous && gesture) {
+            precisionSubmission.current = beginSelection();
+            if (!precisionSubmission.current) return false;
+        }
         precisionRef.current = gesture;
-        setPrecisionPoint(gesture?.point ?? null);
+        setPreview(current => gesture ? {
+            point: gesture.point,
+            corner: current?.corner ?? magnifierCorner(gesture.point),
+        } : null);
         if (Boolean(previous) !== Boolean(gesture)) onSelectingChange?.(Boolean(gesture));
-        if (dart) onAddDart(dart);
+        if (!gesture) {
+            const submit = precisionSubmission.current;
+            precisionSubmission.current = null;
+            if (dart) submit?.(dart);
+        }
         return true;
     }
 
@@ -236,7 +329,7 @@ export default function VisualDartboard({
     }
 
     return (
-        <View style={styles.layout}>
+        <View style={[styles.layout, size !== undefined && { width: size }]}>
             <View style={styles.board} onLayout={event => setBoardWidth(event.nativeEvent.layout.width)}>
                 <Svg width="100%" height="100%" viewBox={viewBox}>
                     <BoardFace />
@@ -278,113 +371,81 @@ export default function VisualDartboard({
                         </G>
                     ))}
                 </Svg>
-                {precisionPoint && boardWidth > 0 && <DartboardMagnifier point={precisionPoint} boardWidth={boardWidth} />}
+                {preview && boardWidth > 0 && <DartboardMagnifier {...preview} boardWidth={boardWidth} />}
                 {mode === 'precision' ? (
-                    <DartboardPrecisionSurface disabled={complete} width={boardWidth} onGesture={handlePrecision} />
+                    <DartboardPrecisionSurface disabled={disabled} width={boardWidth} onGesture={handlePrecision} />
                 ) : (
-                    <Pressable testID="dartboard-target" accessibilityLabel="Dartboard"
-                        accessibilityHint="Select a scoring area" disabled={complete}
-                        onPress={selectDart} style={StyleSheet.absoluteFill} />
+                    <View testID="dartboard-target" accessibilityLabel="Dartboard"
+                        accessibilityHint={mode === 'assisted' ? 'Tap a sector or bull to choose a score' : 'Select a scoring area'}
+                        aria-disabled={disabled} tabIndex={Platform.OS === 'web' && mode === 'assisted' ? 0 : undefined}
+                        onStartShouldSetResponder={Platform.OS === 'web' ? undefined : () => !disabled && boardWidth > 0}
+                        onResponderGrant={Platform.OS === 'web' ? undefined : event => {
+                            const submit = beginSelection();
+                            pressSubmission.current = submit ? { submit, pointerId: event.nativeEvent.identifier } : null;
+                        }}
+                        onResponderStart={Platform.OS === 'web' ? undefined : event => {
+                            if (event.nativeEvent.touches.length > 1) pressSubmission.current = null;
+                        }}
+                        onResponderRelease={Platform.OS === 'web' ? undefined : event => {
+                            const { locationX, locationY, identifier } = event.nativeEvent;
+                            if (pressSubmission.current?.pointerId !== identifier) return;
+                            selectDart(normalizeDartboardPoint(locationX, locationY, boardWidth));
+                        }}
+                        onResponderTerminate={Platform.OS === 'web' ? undefined : () => { pressSubmission.current = null; }}
+                        onPointerDown={Platform.OS === 'web' ? event => {
+                            const { isPrimary, button, pointerId } = event.nativeEvent;
+                            if (isPrimary && button === 0 && !disabled && !pressSubmission.current) {
+                                const submit = beginSelection();
+                                if (submit) pressSubmission.current = { submit, pointerId };
+                            }
+                        } : undefined}
+                        onPointerUp={Platform.OS === 'web' ? event => {
+                            const { pointerId, clientX, clientY } = event.nativeEvent;
+                            if (pressSubmission.current?.pointerId !== pointerId) return;
+                            const bounds = (event.currentTarget as unknown as HTMLElement).getBoundingClientRect();
+                            selectDart(normalizeDartboardPoint(clientX - bounds.left, clientY - bounds.top, bounds.width));
+                        } : undefined}
+                        onPointerCancel={Platform.OS === 'web' ? event => {
+                            if (pressSubmission.current?.pointerId === event.nativeEvent.pointerId) pressSubmission.current = null;
+                        } : undefined}
+                        onPointerLeave={Platform.OS === 'web' ? event => {
+                            if (pressSubmission.current?.pointerId === event.nativeEvent.pointerId) pressSubmission.current = null;
+                        } : undefined}
+                        style={StyleSheet.absoluteFill} />
                 )}
             </View>
-            <View style={[styles.panel, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                <View style={styles.totalRow} accessibilityLiveRegion="polite">
-                    <Text style={[styles.totalLabel, { color: theme.foreground }]}>Visit total</Text>
-                    <Text testID="dartboard-total" style={[styles.total, { color: theme.accent }]}>{total}</Text>
-                </View>
-                <View style={styles.dartCards}>
-                    {Array.from({ length: DARTBOARD_VISIT_LIMIT }, (_, index) => {
-                        const landing = visit[index]?.input.landing;
-                        return (
-                            <View key={index} testID={`dartboard-card-${index + 1}`}
-                                style={[styles.dartCard, { backgroundColor: theme.surfaceRaised }]}>
-                                <Text style={[styles.dartLabel, { color: theme.muted }]}>Dart {index + 1}</Text>
-                                <View style={styles.dartResult}>
-                                    <Text style={[styles.dartLanding, { color: theme.foreground }]}>
-                                        {landing ? landingLabel(landing) : '—'}
-                                    </Text>
-                                    <Text style={[styles.dartScore, { color: theme.foreground }]}>
-                                        {landing ? getLandingScore(landing) : '—'}
-                                    </Text>
-                                </View>
-                            </View>
-                        );
-                    })}
-                </View>
-                {assisted ? (
-                    <View style={styles.assisted}>
-                        <View style={styles.assistedHeader}>
-                            <Text style={[styles.assistedTitle, { color: theme.foreground }]}>{assisted.title}</Text>
-                            <ThemedButton label="Cancel" onPress={clearPending} compact variant="secondary" />
-                        </View>
-                        <View style={styles.controls}>
-                            {assisted.options.map(({ label, dart }) => {
-                                const score = getLandingScore(dart.input.landing);
-                                return (
-                                    <Pressable key={label} accessibilityRole="button"
-                                        accessibilityLabel={`${label}, ${score} points`}
-                                        onPress={() => {
-                                            if (complete || assistedRef.current !== assisted) return;
-                                            clearPending();
-                                            onAddDart(dart);
-                                        }}
-                                        style={({ pressed }) => [styles.option, {
-                                            backgroundColor: theme.surfaceRaised, borderColor: theme.border,
-                                            opacity: pressed ? 0.82 : 1,
-                                        }]}>
-                                        <Text style={{ color: theme.foreground }}>{label}</Text>
-                                        {label !== String(score) && <Text style={[styles.optionScore, { color: theme.accent }]}>{score}</Text>}
-                                    </Pressable>
-                                );
-                            })}
-                        </View>
-                    </View>
-                ) : (
-                    <Text style={[styles.status, { color: theme.muted }]} accessibilityLiveRegion="polite">
-                        {complete ? 'Visit complete' : mode === 'precision' ? 'Hold and drag to aim. Release to score.'
-                            : mode === 'assisted' ? 'Tap a sector or bull to choose a score.' : 'Select a scoring area or record a miss.'}
-                    </Text>
-                )}
-                <View style={styles.controls}>
-                    <ThemedButton label="Miss" onPress={() => {
-                        clearPending();
-                        onAddDart({ input: createDartboardMissInput(), selection: null });
-                    }}
-                        variant="secondary" compact disabled={complete} style={styles.control} />
-                    <ThemedButton label="Undo" onPress={() => { clearPending(); onUndo(); }}
-                        variant="secondary" compact disabled={!last} style={styles.control} />
-                    <ThemedButton label="Reset" onPress={() => { clearPending(); onReset(); }}
-                        variant="secondary" compact disabled={!last && !assisted && !precisionPoint} style={styles.control} />
-                </View>
-            </View>
+            {showInstructions && (
+                <Text style={[styles.status, { color: theme.muted }]} accessibilityLiveRegion="polite">
+                    {disabled ? 'Visit complete' : mode === 'precision' ? 'Hold and drag to aim. Release to score.'
+                        : mode === 'assisted' ? 'Tap a sector or bull to choose a score.' : 'Select a scoring area or record a miss.'}
+                </Text>
+            )}
+            {assisted && !disabled && (
+                <AssistedChooser selection={assisted} onCancel={clearPending} onChoose={dart => {
+                    if (assistedRef.current !== assisted) return;
+                    clearPending();
+                    assisted.submit(dart);
+                }} />
+            )}
         </View>
     );
 }
 
 const styles = StyleSheet.create({
     layout: {
-        width: '100%', maxWidth: 924, alignSelf: 'center', flexDirection: 'row', flexWrap: 'wrap',
-        alignItems: 'center', justifyContent: 'center', gap: 12,
+        width: '100%', maxWidth: 520, alignSelf: 'center', gap: 6,
     },
     board: { width: '100%', maxWidth: 520, aspectRatio: 1 },
-    magnifier: { position: 'absolute', borderWidth: 2, borderRadius: 12, overflow: 'hidden', width: magnifierSize + 4 },
-    preview: { textAlign: 'center', fontSize: 12, fontWeight: '700', padding: 4, minHeight: 26 },
-    panel: { flexGrow: 1, flexBasis: 280, maxWidth: 420, minWidth: 0, borderWidth: 1, borderRadius: 16, padding: 12, gap: 9 },
-    totalRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
-    totalLabel: { fontSize: 18, fontWeight: '700' },
-    total: { fontSize: 32, lineHeight: 36, fontWeight: '800', fontVariant: ['tabular-nums'] },
-    dartCards: { flexDirection: 'row', gap: 6 },
-    dartCard: { flex: 1, minWidth: 0, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, gap: 3 },
-    dartLabel: { fontSize: 11, fontWeight: '600' },
-    dartResult: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', columnGap: 3 },
-    dartLanding: { fontSize: 13, fontWeight: '600' },
-    dartScore: { fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
+    magnifier: { position: 'absolute', borderWidth: 2, borderRadius: 12, overflow: 'hidden', width: magnifierSize + 4, pointerEvents: 'none' },
+    preview: { textAlign: 'center', fontSize: 12, fontWeight: '700', padding: 4 },
     status: { fontSize: 13 },
-    assisted: { gap: 6 },
+    modal: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.32)' },
+    sheetArea: { width: '100%', maxWidth: 520, alignSelf: 'center', padding: 8 },
+    sheet: { borderWidth: 1, borderRadius: 12, padding: 8, gap: 6 },
     assistedHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
     assistedTitle: { flexShrink: 1, fontSize: 13, fontWeight: '700' },
+    cancel: { minHeight: 44, minWidth: 64, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
     option: { flex: 1, minWidth: 0, minHeight: 52, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 8 },
     optionScore: { fontSize: 18, fontWeight: '800' },
     controls: { flexDirection: 'row', gap: 6 },
-    control: { flex: 1, minWidth: 0, minHeight: 44, borderRadius: 8 },
 });

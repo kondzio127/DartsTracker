@@ -11,13 +11,15 @@ export function landingLabel(landing: DartLanding) {
 
 export type VisitCardDart = { notation: string; score: number };
 
-export default function DartboardVisitCards({ darts, compact = false }: { darts: readonly VisitCardDart[]; compact?: boolean }) {
+export default function DartboardVisitCards({ darts, compact = false, totalLabel = 'Visit total' }: {
+    darts: readonly VisitCardDart[]; compact?: boolean; totalLabel?: string;
+}) {
     const theme = useAppTheme();
     const total = darts.reduce((sum, dart) => sum + dart.score, 0);
     return (
         <View style={[styles.summary, compact && styles.compactSummary]}>
             <View style={compact ? styles.compactTotal : styles.totalRow} accessibilityLiveRegion="polite">
-                <Text style={[styles.totalLabel, compact && styles.dartLabel, { color: theme.foreground }]}>Visit total</Text>
+                <Text style={[styles.totalLabel, compact && styles.dartLabel, { color: theme.foreground }]}>{totalLabel}</Text>
                 <Text testID="dartboard-total" style={[styles.total, compact && styles.compactValue, { color: theme.accent }]}>{total}</Text>
             </View>
             <View style={[styles.dartCards, compact && styles.compactCards]}>

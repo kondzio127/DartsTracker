@@ -2,15 +2,16 @@ import { useAppAlert } from '../theme/useAppAlert';
 import { useAppTheme } from '../theme/useAppTheme';
 import type { ThemeTokens } from '../theme/themes';
 import Text from '../theme/ThemedText';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Platform, View, Pressable, ScrollView, StyleSheet } from 'react-native';
 import type { GestureResponderEvent, PressableProps } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../navigation/RootNavigator';
-import { useGameStore } from '../store/gameStore';
+import { getX01ConfirmationStatus, subscribeX01ConfirmationStatus, useGameStore } from '../store/gameStore';
 import type { X01InputContext, X01InputResult } from '../store/gameStore';
+import { resolveVisitCompletionPolicy, x01VisitAction } from '../application/x01Operations';
 import { getLegAverage, getCheckoutAdvice, computeDartScore } from '../engine/x01';
 import type { DartThrow } from '../engine/x01';
 import type { DartMultiplier } from '../types/domain';
@@ -108,6 +109,9 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const recordDetailedDart = useGameStore(s => s.recordDetailedDart);
     const undoDart = useGameStore(s => s.undoDart);
     const endTurn = useGameStore(s => s.endTurn);
+    const confirmVisit = useGameStore(s => s.confirmX01Visit);
+    const checkConfirmation = useGameStore(s => s.checkX01Confirmation);
+    const confirmationStatus = useSyncExternalStore(subscribeX01ConfirmationStatus, getX01ConfirmationStatus, getX01ConfirmationStatus);
     const displayedLegId = useGameStore(s => s.currentLegId);
     const abandonMatch = useGameStore(s => s.abandonMatch);
 
@@ -144,9 +148,15 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const nameOf = (id: string) => players.find(p => p.id === id)?.name ?? 'Player';
     const dartsLeft = Math.max(0, 3 - turnDarts.length);
     const remaining = currentLegState?.scoresByPlayer?.[currentPlayerId ?? ''] ?? 0;
-    const turnLocked = !context || dartsLeft === 0;
-    const canUndo = turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0;
-    const canEnd = turnDarts.length > 0 && dartsLeft > 0;
+    const policy = resolveVisitCompletionPolicy(currentMatch?.visitCompletionPolicy);
+    const visitAction = x01VisitAction(currentLegState, policy);
+    const bustPending = visitAction === 'Confirm Bust';
+    const checkoutPending = visitAction === 'Confirm Checkout';
+    const saving = confirmationStatus.kind === 'saving';
+    const recovery = confirmationStatus.kind === 'recovery';
+    const storageLocked = saving || recovery;
+    const turnLocked = !context || storageLocked || dartsLeft === 0 || currentLegState?.turnStatus !== 'IN_PROGRESS';
+    const canUndo = !storageLocked && (turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0);
 
     useLayoutEffect(() => () => { focusRevision.current++; }, [focused]);
     useLayoutEffect(() => {
@@ -160,11 +170,11 @@ export default function ScoreboardScreen({ navigation }: Props) {
     }, [turnDarts]);
 
     const checkoutAdvice = useMemo(() => {
-        if (!currentLegState || !currentPlayerId) return null;
+        if (!currentLegState || !currentPlayerId || bustPending || checkoutPending) return null;
         if (dartsLeft <= 0) return null;
         if (remaining > 230) return null;
         return getCheckoutAdvice(remaining, dartsLeft);
-    }, [currentLegState, currentPlayerId, dartsLeft, remaining]);
+    }, [currentLegState, currentPlayerId, dartsLeft, remaining, bustPending, checkoutPending]);
 
     const openTipDetails = () => {
         if (!checkoutAdvice) return;
@@ -181,21 +191,27 @@ export default function ScoreboardScreen({ navigation }: Props) {
     };
 
     const confirmExit = useCallback(() => {
+        if (storageLocked) return;
         showAlert('Exit match?', 'You will lose the current in-progress match.', [
             { text: 'Cancel', style: 'cancel' },
-            { text: 'Exit', style: 'destructive', onPress: () => { abandonMatch(); navigation.navigate('Home'); } },
+            { text: 'Exit', style: 'destructive', onPress: () => {
+                const { kind } = getX01ConfirmationStatus();
+                if (kind === 'saving' || kind === 'recovery') return;
+                abandonMatch();
+                navigation.navigate('Home');
+            } },
         ]);
-    }, [abandonMatch, navigation, showAlert]);
+    }, [abandonMatch, navigation, showAlert, storageLocked]);
 
     useLayoutEffect(() => {
         navigation.setOptions({
             headerLeft: () => (
-                <Pressable onPress={confirmExit} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-                    <Text style={{ fontWeight: '800', color: theme.foreground }}>Exit</Text>
+                <Pressable disabled={storageLocked} onPress={confirmExit} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+                    <Text style={{ fontWeight: '800', color: storageLocked ? theme.disabledForeground : theme.foreground }}>Exit</Text>
                 </Pressable>
             ),
         });
-    }, [navigation, confirmExit, theme.foreground]);
+    }, [navigation, confirmExit, storageLocked, theme.foreground, theme.disabledForeground]);
 
     if (!currentMatch || !currentLegState || !currentPlayerId) {
         return (
@@ -215,6 +231,17 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const cancelPending = () => {
         latestRevision.current++;
         setRevision(latestRevision.current);
+    };
+    const confirm = (captured: X01InputContext) => {
+        const focusAtStart = focusRevision.current;
+        if (!recovery && policy === 'automatic') {
+            handleResult(endTurn(captured.legId, captured));
+            return;
+        }
+        const pending = recovery ? checkConfirmation() : confirmVisit(captured);
+        void pending.then(result => {
+            if (result && focusAtStart === focusRevision.current && navigation.isFocused()) handleResult(result);
+        });
     };
     const recordDart = (input: DetailedDartInput, captured: X01InputContext, selection?: DartboardSelection) => {
         if (!navigation.isFocused()) return;
@@ -409,7 +436,23 @@ export default function ScoreboardScreen({ navigation }: Props) {
                 )}
 
                 <View style={[styles.visitPanel, roomy && styles.roomyVisit]} onLayout={event => setVisitHeight(Math.ceil(event.nativeEvent.layout.height))}>
-                    <DartboardVisitCards compact={!roomy} darts={turnDarts.map(dart => ({ notation: formatDart(dart), score: dart.score }))} />
+                    <DartboardVisitCards compact={!roomy} totalLabel={bustPending ? 'Attempted' : undefined}
+                        darts={turnDarts.map(dart => ({ notation: formatDart(dart), score: dart.score }))} />
+                    {(bustPending || checkoutPending) && (
+                        <Text style={styles.visitNotice} accessibilityLiveRegion="polite">
+                            {bustPending ? 'Bust pending · 0 credited' : 'Checkout pending · confirm to finish the leg'}
+                        </Text>
+                    )}
+                    {confirmationStatus.kind === 'retry' && (
+                        <Text style={styles.saveNotice} accessibilityLiveRegion="polite">Visit not saved. Try again or use Undo.</Text>
+                    )}
+                    {confirmationStatus.kind === 'recovery' && (
+                        <Text style={styles.saveNotice} accessibilityLiveRegion="polite">
+                            {confirmationStatus.reason === 'unreadable'
+                                ? 'Could not verify the save. Use Check Save before scoring again.'
+                                : 'Saved game changed unexpectedly. Use Check Save, or restart to load the last saved game.'}
+                        </Text>
+                    )}
                     <View style={styles.actionsRow}>
                         <MiniButton label="Miss" disabled={turnLocked} {...capturePress('miss', captured => {
                             cancelPending();
@@ -419,9 +462,10 @@ export default function ScoreboardScreen({ navigation }: Props) {
                         <MiniButton label="Undo" disabled={!canUndo}
                             {...pressStart(() => { undoPress.current = { context, held: false, revision, focus: focusRevision.current }; })}
                             onPress={event => onUndo(false, event)} onLongPress={event => onUndo(true, event)} />
-                        <MiniButton label="End Turn" disabled={!canEnd} variant="primary" {...capturePress('end', captured => {
+                        <MiniButton label={saving ? 'Saving…' : recovery ? 'Check Save' : visitAction ?? 'End Turn'}
+                            disabled={saving || (!recovery && !visitAction)} variant="primary" {...capturePress('end', captured => {
                             cancelPending();
-                            handleResult(endTurn(captured.legId, captured));
+                            confirm(captured);
                         })} />
                     </View>
                 </View>
@@ -439,6 +483,8 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     modeGroup: { flexBasis: 174, flexGrow: 3 },
     boardStage: { flexGrow: 1, justifyContent: 'center' },
     visitPanel: { borderRadius: 12, padding: 8, gap: 7, backgroundColor: theme.surface },
+    visitNotice: { fontSize: 12, color: theme.muted },
+    saveNotice: { fontSize: 12, color: theme.danger },
     roomyVisit: { padding: 12, gap: 9 },
     measuring: { opacity: 0 },
     center: { backgroundColor: theme.background, flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
@@ -458,7 +504,7 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     remaining: { fontSize: 17, fontWeight: '900', color: theme.foreground },
     actionsRow: { flexDirection: 'row', gap: 6 },
     miniBtn: { flexGrow: 1, minHeight: 44, borderColor: theme.border, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
-    miniBtnText: { fontSize: 13, fontWeight: '900' },
+    miniBtnText: { fontSize: 13, fontWeight: '900', textAlign: 'center' },
     tipBar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.surface, borderRadius: 8, paddingHorizontal: 8, gap: 6 },
     tipTitle: { fontSize: 12, fontWeight: '900', color: theme.accent },
     tipLine: { flex: 1, fontSize: 13, fontWeight: '900', color: theme.foreground },

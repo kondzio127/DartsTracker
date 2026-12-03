@@ -48,7 +48,7 @@ function ready() {
   assert.equal(getGameHydrationStatus().status, 'ready');
   assert.equal(App().type, Navigation);
 }
-function seed(kind = 'partial', bestOfLegs = 3) {
+async function seed(kind = 'partial', bestOfLegs = 3) {
   store.getState().addPlayer('Alice');
   store.getState().startMatch({ playerIds: ['a', 'b'], startScore: 40, bestOfLegs });
   if (kind === 'checkout') {
@@ -58,8 +58,9 @@ function seed(kind = 'partial', bestOfLegs = 3) {
   } else {
     store.getState().addDart(10, 1, store.getState().currentLegId);
   }
+  await tick();
   const saved = mock.values.get(key);
-  store.setState(store.getInitialState(), true);
+  await store.setState(store.getInitialState(), true);
   mock.values.set(key, saved);
   return saved;
 }
@@ -73,7 +74,7 @@ function controlWrites(t) {
   return writes;
 }
 test.before(async () => { await store.persist.rehydrate(); });
-test.beforeEach(() => { store.setState(store.getInitialState(), true); mock.values.clear(); });
+test.beforeEach(async () => { await store.setState(store.getInitialState(), true); mock.values.clear(); });
 
 test('fresh installation hydrates before root mount without writing storage', async t => {
   const writes = controlWrites(t);
@@ -84,7 +85,7 @@ test('fresh installation hydrates before root mount without writing storage', as
 });
 
 test('normal partial-visit hydration becomes ready with no additional write', async t => {
-  seed();
+  await seed();
   const writes = controlWrites(t);
   const notifications = [];
   const unsubscribe = subscribeGameHydrationStatus(() => notifications.push(getGameHydrationStatus().status));
@@ -114,7 +115,7 @@ test('delayed initial storage read blocks navigation and mutation controls', asy
 });
 
 test('pending checkout recovery blocks root until durable save and publishes once', async t => {
-  const saved = seed('checkout');
+  const saved = await seed('checkout');
   const writes = controlWrites(t);
   const hydration = store.persist.rehydrate();
   await tick();
@@ -130,7 +131,7 @@ test('pending checkout recovery blocks root until durable save and publishes onc
 });
 
 test('failed recovery offers functional Retry, preserves original history and blocks repeated presses', async t => {
-  const saved = seed('checkout');
+  const saved = await seed('checkout');
   const writes = controlWrites(t);
   const hydration = store.persist.rehydrate();
   await tick();
@@ -191,7 +192,7 @@ test('superseded hydration cannot enable navigation while newer attempt is pendi
 });
 
 test('match-ending recovery enables root with completed history and no active match', async t => {
-  seed('checkout', 1);
+  await seed('checkout', 1);
   const writes = controlWrites(t);
   const hydration = store.persist.rehydrate();
   await tick();

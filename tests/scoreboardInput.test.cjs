@@ -3,7 +3,10 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const React = require('react');
 const storage = require('./storage.cjs');
-const { useGameStore: store } = require('../build/engine-tests/src/store/gameStore.js');
+const gameModule = require('../build/engine-tests/src/store/gameStore.js');
+const { useGameStore: store } = gameModule;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+test.before(() => store.persist.rehydrate());
 storage.restore();
 const { assistedSelectionAt, scoringDartAt } = require('../build/engine-tests/src/engine/dartboardSelection.js');
 const { THEMES } = require('../build/engine-tests/src/theme/themes.js');
@@ -26,6 +29,7 @@ try {
       ...React,
       useCallback: callback => callback,
       useMemo: factory => factory(),
+      useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
       useState: initial => {
         const index = cursor++;
         if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
@@ -49,7 +53,7 @@ try {
     };
     if (id === '@react-navigation/native') return { useIsFocused: () => focused };
     if (id === 'react-native-safe-area-context') return { SafeAreaView: 'SafeAreaView' };
-    if (id.endsWith('/store/gameStore')) return { useGameStore: selector => selector(store.getState()) };
+    if (id.endsWith('/store/gameStore')) return { ...gameModule, useGameStore: selector => selector(store.getState()) };
     if (id.endsWith('/useAppAlert')) return { useAppAlert: () => () => {} };
     if (id.endsWith('/useAppTheme')) return { useAppTheme: () => THEMES.neonArena };
     if (id.endsWith('/VisualDartboard')) return 'Board';
@@ -71,9 +75,9 @@ const double20 = scoringDartAt({ x: 0, y: -166 / 225.5 });
 const bull = scoringDartAt({ x: 0, y: 0 });
 const assistedDouble20 = assistedSelectionAt({ x: 0, y: -0.3 }).options[1].dart;
 
-function reset(score = 501, players = ['a', 'b'], bestOfLegs = 1) {
+function reset(score = 501, players = ['a', 'b'], bestOfLegs = 1, visitCompletionPolicy) {
   store.setState(store.getInitialState(), true);
-  game().startMatch({ playerIds: players, startScore: score, bestOfLegs });
+  game().startMatch({ playerIds: players, startScore: score, bestOfLegs, visitCompletionPolicy });
   hooks = [];
   focused = true;
   replaced = [];
@@ -238,4 +242,140 @@ test('bust and both checkout types follow X01 and summary replacement occurs onc
       assert.equal(game().matches[0].legs.length, 1);
     }
   }
+});
+
+test('Manual pending busts and both checkout types keep their cards editable in every input mode', async () => {
+  for (const mode of ['keypad', 'direct', 'precision', 'assisted']) {
+    const prepare = score => {
+      reset(score, ['a', 'b'], 1, 'manual');
+      if (mode !== 'keypad') {
+        chooseMethod('dartboard');
+        chooseMode(mode);
+      }
+    };
+    const scoreDart = (segment, multiplier, boardDart) => {
+      if (mode === 'keypad') {
+        if (segment !== 'Bull') tap(multiplier);
+        tap(segment);
+      } else {
+        const submit = board().beginSelection();
+        submit(boardDart);
+        submit(boardDart);
+      }
+    };
+    prepare(40);
+    scoreDart('Score 20', 'Treble multiplier', mode === 'assisted'
+      ? assistedSelectionAt({ x: 0, y: -0.3 }).options[2].dart : treble20);
+    assert.deepEqual(cards(), [{ notation: 'T20', score: 60 }]);
+    assert.equal(component('VisitCards').totalLabel, 'Attempted');
+    assert.equal(button('Confirm Bust').disabled, false);
+    assert.equal(turn().visits.length, 0);
+    assert.equal(turn().scoresByPlayer.a, 40);
+    assert.equal(button('Miss').disabled, true);
+    if (mode !== 'keypad') assert.equal(board().markers.length, mode === 'assisted' ? 0 : 1);
+    tap('Undo');
+    assert.deepEqual(cards(), []);
+    if (mode !== 'keypad') assert.deepEqual(board().markers, []);
+    for (const [score, target, winning] of [[40, 'Score 20', double20], [50, 'Bull', bull]]) {
+      prepare(score);
+      const matchId = game().currentMatch.id;
+      scoreDart(target, 'Double multiplier', mode === 'assisted'
+        ? (score === 40 ? assistedDouble20 : assistedSelectionAt({ x: 0, y: 0 }).options[1].dart) : winning);
+      assert.deepEqual(cards().map(d => d.score), [score]);
+      assert.deepEqual(replaced, []);
+      assert.equal(game().currentMatch.legs.length, 0);
+      assert.equal(turn().winnerPlayerId, undefined);
+      const checkout = button('Confirm Checkout');
+      checkout.onTouchStart?.();
+      checkout.onPress();
+      checkout.onPress();
+      assert.equal(button('Saving…').disabled, true);
+      assert.equal(button('Undo').disabled, true);
+      assert.deepEqual(replaced, []);
+      await tick();
+      assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
+      assert.equal(game().matches[0].legs.length, 1);
+    }
+  }
+});
+
+test('Manual mixed visits preserve accepted markers until acknowledged and reject delayed selections', async () => {
+  reset(501, ['a'], 1, 'manual');
+  tap('Score 20');
+  chooseMethod('dartboard');
+  board().beginSelection()(treble20);
+  chooseMode('precision');
+  const stale = board().beginSelection();
+  board().beginSelection()(treble20);
+  assert.deepEqual(cards().map(d => d.score), [20, 60, 60]);
+  assert.deepEqual(board().markers.map(m => m.index), [1, 2]);
+  assert.equal(board().beginSelection(), null);
+  tap('Undo');
+  assert.deepEqual(board().markers.map(m => m.index), [1]);
+  chooseMode('assisted');
+  board().beginSelection()(assistedDouble20);
+  tap('Confirm Visit');
+  assert.deepEqual(board().markers.map(m => m.index), [1]);
+  await tick();
+  stale(treble20);
+  assert.deepEqual(board().markers, []);
+  assert.deepEqual(turn().visits[0].scores, [20, 60, 40]);
+  assert.deepEqual(turn().turnDarts, []);
+});
+
+test('Manual checkout is saved after blur or unmount without stale Match Summary navigation', async () => {
+  for (const exit of ['blur', 'unmount', 'refocus']) {
+    reset(50, ['a'], 1, 'manual');
+    tap('Bull');
+    tap('Confirm Checkout');
+    if (exit === 'unmount') {
+      for (const hook of hooks) hook?.cleanup?.();
+    } else {
+      focused = false;
+      cards();
+      if (exit === 'refocus') {
+        focused = true;
+        cards();
+      }
+    }
+    await tick();
+    assert.equal(game().currentMatch, undefined);
+    assert.equal(game().matches[0].status, 'COMPLETED');
+    assert.deepEqual(replaced, []);
+  }
+});
+
+test('Scoreboard explains an uncertain save and Check Save acknowledges the checkout without another write', async t => {
+  reset(50, ['a'], 1, 'manual');
+  tap('Bull');
+  await tick();
+  const write = storage.storage.setItem;
+  const read = storage.storage.getItem;
+  let writes = 0;
+  let reads = 0;
+  storage.storage.setItem = async (key, value) => {
+    writes++;
+    await write(key, value);
+    throw new Error('late rejection');
+  };
+  storage.storage.getItem = key => {
+    if (++reads === 2) return Promise.reject(new Error('temporary read failure'));
+    return read(key);
+  };
+  t.after(() => {
+    storage.storage.setItem = write;
+    storage.storage.getItem = read;
+  });
+  const matchId = game().currentMatch.id;
+  tap('Confirm Checkout');
+  await tick();
+  assert.deepEqual(replaced, []);
+  assert.ok(find(node => node.props.children === 'Could not verify the save. Use Check Save before scoring again.'));
+  assert.equal(button('Undo').disabled, true);
+  assert.equal(button('Miss').disabled, true);
+  assert.equal(button('Check Save').disabled, false);
+  tap('Check Save');
+  await tick();
+  assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
+  assert.equal(writes, 1);
 });

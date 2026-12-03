@@ -1,4 +1,4 @@
-import type { Match } from '../types/domain';
+import type { Match, X01VisitCompletionPolicy } from '../types/domain';
 import type { DetailedDartInput, ValidationError } from '../types/scoring';
 import { validateDetailedDartInput } from '../engine/scoringValidation';
 import { applyDart, commitTurn, createDartThrow, createInitialLegState, X01LegState } from '../engine/x01';
@@ -28,6 +28,20 @@ export interface X01OperationResult {
 
 const unchanged = (state: X01ApplicationState): X01OperationResult =>
     ({ state, outcome: 'unchanged', matchFinished: false });
+
+export function resolveVisitCompletionPolicy(value: unknown): X01VisitCompletionPolicy {
+    return value === 'manual' ? 'manual' : 'automatic';
+}
+
+export function x01VisitAction(leg: X01LegState | undefined, policy: X01VisitCompletionPolicy) {
+    if (!leg || !leg.turnDarts.length || leg.winnerPlayerId) return null;
+    if (policy === 'manual') {
+        if (leg.turnStatus === 'BUST') return 'Confirm Bust';
+        if (leg.turnStatus === 'CHECKOUT') return 'Confirm Checkout';
+        if (leg.turnDarts.length >= 3) return 'Confirm Visit';
+    }
+    return leg.turnDarts.length < 3 ? 'End Turn' : null;
+}
 
 /** Also used when restoring a legacy save with a committed winning visit. */
 export function completeX01LegIfNeeded(state: X01ApplicationState, metadata: X01OperationMetadata): X01OperationResult {
@@ -86,7 +100,8 @@ export function recordX01Dart(state: X01ApplicationState, expectedLegId: string,
     const leg = applyDart(state.currentLegState!, dart);
     if (leg === state.currentLegState) return unchanged(state);
     const next = { ...state, currentLegState: leg };
-    return leg.turnStatus !== 'IN_PROGRESS' || leg.turnDarts.length === 3 ? commitVisit(next, metadata)
+    return resolveVisitCompletionPolicy(state.currentMatch?.visitCompletionPolicy) === 'automatic'
+        && (leg.turnStatus !== 'IN_PROGRESS' || leg.turnDarts.length === 3) ? commitVisit(next, metadata)
         : { state: next, outcome: 'dart-recorded', matchFinished: false };
 }
 

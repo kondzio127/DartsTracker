@@ -4,7 +4,7 @@ const mock = require('./storage.cjs');
 const { useGameStore: store } = require('../build/engine-tests/src/store/gameStore.js');
 mock.restore();
 test.before(async () => { await store.persist.rehydrate(); });
-test.beforeEach(() => { store.setState(store.getInitialState(), true); });
+test.beforeEach(() => store.setState(store.getInitialState(), true));
 const game = () => store.getState();
 const addDart = (segment, multiplier, legId = game().currentLegId) => game().addDart(segment, multiplier, legId);
 const start = (score = 501) => game().startMatch({ playerIds: ['a', 'b'], startScore: score });
@@ -29,6 +29,8 @@ test('bust auto-commits; undo restores score and allows correction', () => {
   assert.equal(game().currentLegState.visits[0].isBust, true);
   assert.equal(game().currentLegState.scoresByPlayer.a, 40);
   game().undoDart();
+  assert.equal(game().currentLegState.turnStatus, 'BUST');
+  assert.equal(addDart(1, 1).outcome, 'unchanged');
   game().undoDart();
   assert.equal(game().currentLegState.scoresByPlayer.a, 20);
   addDart(10, 2);
@@ -90,8 +92,9 @@ test('persisted game rehydrates without losing active match or player data', asy
   game().addPlayer('Alice');
   start();
   addDart(20, 3);
+  await tick();
   const saved = mock.values.get('darts-tracker-store-v1');
-  store.setState(store.getInitialState(), true);
+  await store.setState(store.getInitialState(), true);
   mock.values.set('darts-tracker-store-v1', saved);
   await store.persist.rehydrate();
   assert.equal(game().players[0].name, 'Alice');
@@ -109,8 +112,9 @@ function pendingCheckout(bestOfLegs = 3) {
   store.setState({ currentLegState: committed.legState });
 }
 async function restart() {
+  await tick();
   const saved = mock.values.get('darts-tracker-store-v1');
-  store.setState(store.getInitialState(), true);
+  await store.setState(store.getInitialState(), true);
   mock.values.set('darts-tracker-store-v1', saved);
   await store.persist.rehydrate();
 }
@@ -184,6 +188,7 @@ test('mixed unfinished visits round-trip in the existing envelope without input 
   game().recordDetailedDart(detailed('keypad', twenty), displayedContext());
   game().recordDetailedDart(detailed('dartboard', { kind: 'bull', multiplier: 1 }), displayedContext());
   const oldContext = displayedContext();
+  await tick();
   const saved = JSON.parse(mock.values.get('darts-tracker-store-v1'));
   assert.equal(saved.version, 4);
   assert.deepEqual(saved.state.currentLegState.turnDarts, [
@@ -307,10 +312,11 @@ function controlRecoveryWrites(t) {
   t.after(() => { mock.storage.setItem = originalWrite; });
   return writes;
 }
-function seedLegacy(bestOfLegs = 3) {
+async function seedLegacy(bestOfLegs = 3) {
   pendingCheckout(bestOfLegs);
+  await tick();
   const original = mock.values.get(storageKey);
-  store.setState(store.getInitialState(), true);
+  await store.setState(store.getInitialState(), true);
   mock.values.set(storageKey, original);
   return original;
 }
@@ -318,6 +324,7 @@ function seedLegacy(bestOfLegs = 3) {
 test('normal hydration adds no persistence write or extra subscriber notification', async t => {
   start();
   addDart(20, 3);
+  await tick();
   const writes = controlRecoveryWrites(t);
   let notifications = 0;
   const unsubscribe = store.subscribe(() => notifications++);
@@ -331,7 +338,7 @@ test('normal hydration adds no persistence write or extra subscriber notificatio
 });
 
 test('delayed recovery is not published or reported hydrated until its write succeeds', async t => {
-  const original = seedLegacy();
+  const original = await seedLegacy();
   const writes = controlRecoveryWrites(t);
   let notifications = 0;
   const unsubscribe = store.subscribe(() => notifications++);
@@ -357,7 +364,7 @@ test('delayed recovery is not published or reported hydrated until its write suc
 });
 
 test('rejected recovery write is observable, handled and retry uses the same next-leg ID', async t => {
-  const original = seedLegacy();
+  const original = await seedLegacy();
   const writes = controlRecoveryWrites(t);
   const hydration = store.persist.rehydrate();
   await tick();
@@ -382,7 +389,7 @@ test('rejected recovery write is observable, handled and retry uses the same nex
 });
 
 test('overlapping hydration serializes pending recovery and publishes one next leg', async t => {
-  seedLegacy();
+  await seedLegacy();
   const writes = controlRecoveryWrites(t);
   let notifications = 0;
   const unsubscribe = store.subscribe(() => notifications++);
@@ -407,7 +414,7 @@ test('overlapping hydration serializes pending recovery and publishes one next l
 });
 
 test('overlapping match-ending recovery saves completed history exactly once', async t => {
-  seedLegacy(1);
+  await seedLegacy(1);
   const writes = controlRecoveryWrites(t);
   const first = store.persist.rehydrate();
   await tick();

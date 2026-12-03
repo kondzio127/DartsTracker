@@ -38,6 +38,7 @@ test('real game and theme stores save and reload together without interfering', 
   gameStore.getState().addDart(20, 3);
   gameStore.getState().startAroundTheClock(['a', 'b'], 20);
   gameStore.getState().registerAroundTheClockDart(true);
+  await new Promise(resolve => setImmediate(resolve));
   const gameSave = mock.values.get('darts-tracker-store-v1');
 
   store.getState().setTheme('tournamentBroadcast');
@@ -45,9 +46,10 @@ test('real game and theme stores save and reload together without interfering', 
   assert.equal(mock.values.get('darts-tracker-store-v1'), gameSave);
   gameStore.getState().addDart(20, 1);
   assert.equal(mock.values.get('darts-tracker-theme-v1'), themeSave);
+  await new Promise(resolve => setImmediate(resolve));
   const updatedGameSave = mock.values.get('darts-tracker-store-v1');
 
-  gameStore.setState(gameStore.getInitialState(), true);
+  await gameStore.setState(gameStore.getInitialState(), true);
   store.setState({ themeId: 'neonArena' });
   mock.values.set('darts-tracker-store-v1', updatedGameSave);
   mock.values.set('darts-tracker-theme-v1', themeSave);

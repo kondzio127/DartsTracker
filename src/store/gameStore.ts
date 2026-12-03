@@ -1,5 +1,6 @@
 // src/store/gameStore.ts
 import { create } from 'zustand';
+import type { Mutate, StateCreator, StoreApi } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { persist, createJSONStorage } from 'zustand/middleware';
 
@@ -9,6 +10,7 @@ import {
     AroundTheClockSession,
     AroundTheClockPlayerResult,
     DartMultiplier,
+    X01VisitCompletionPolicy,
 } from '../types/domain';
 import {
     X01LegState,
@@ -23,12 +25,15 @@ import {
     getCompletedTargetCount,
 } from '../engine/aroundTheClock';
 
-import { completeX01LegIfNeeded, endX01Turn, recordX01Dart, X01OperationResult } from '../application/x01Operations';
+import { completeX01LegIfNeeded, endX01Turn, recordX01Dart, resolveVisitCompletionPolicy, X01OperationResult } from '../application/x01Operations';
 import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
+import { createX01Confirmation } from './x01Confirmation';
 
 const uuid = () => Math.random().toString(36).slice(2);
 const DARTS_PER_TURN = 3;
+const gameStorageKey = 'darts-tracker-store-v1';
+const gameStorageVersion = 4;
 const operationMetadata = () => ({ visitId: uuid(), nextLegId: uuid(), now: new Date().toISOString() });
 
 /** In-memory identity of the editable visit as displayed when input begins. */
@@ -136,11 +141,11 @@ interface GameState {
     aroundTheClockWinnerPlayerId?: string;
     aroundTheClockUndoStack: AroundTheClockUndoSnapshot[];
 
-    addPlayer: (name: string, nickname?: string, flag?: string) => Player;
+    addPlayer: (name: string, nickname?: string, flag?: string) => Player | undefined;
     updatePlayer: (playerId: string, updates: Partial<Omit<Player, 'id' | 'createdAt'>>) => void;
     togglePlayerHidden: (playerId: string) => void;
 
-    startMatch: (config: { playerIds: string[]; startScore: number; bestOfLegs?: number }) => void;
+    startMatch: (config: { playerIds: string[]; startScore: number; bestOfLegs?: number; visitCompletionPolicy?: X01VisitCompletionPolicy }) => void;
     abandonMatch: () => void;
     deleteMatch: (matchId: string) => void;
 
@@ -148,6 +153,8 @@ interface GameState {
     recordDetailedDart: (input: DetailedDartInput, context: X01InputContext) => X01InputResult;
     undoDart: (context?: X01InputContext, wholeVisit?: boolean) => void;
     endTurn: (expectedLegId: string, context?: X01InputContext) => X01InputResult;
+    confirmX01Visit: (context: X01InputContext) => Promise<X01OperationResult | undefined>;
+    checkX01Confirmation: () => Promise<X01OperationResult | undefined>;
 
     finishLegIfNeeded: () => { matchFinished: boolean; matchId?: string };
 
@@ -180,13 +187,11 @@ let recoveryPersistenceStatus: RecoveryPersistenceStatus = { status: 'idle' };
 /** hasHydrated stays false until recovery is saved. Retry failures with persist.rehydrate(). */
 export const getX01RecoveryPersistenceStatus = (): RecoveryPersistenceStatus => recoveryPersistenceStatus;
 
-// Serialize reads and writes, including recovery, so overlapping hydration cannot
-// read the same legacy checkout while its replacement is still being saved.
+// Hydration, ordinary saves and confirmation share one queue so an older
+// game snapshot cannot overtake an acknowledged transition.
 let storageQueue: Promise<unknown> = Promise.resolve();
-let storageBusy = 0;
 function serializeStorage<T>(operation: () => Promise<T>): Promise<T> {
-    storageBusy++;
-    const result = storageQueue.then(operation).finally(() => { storageBusy--; });
+    const result = storageQueue.then(operation);
     storageQueue = result.catch(() => undefined);
     return result;
 }
@@ -223,15 +228,63 @@ const recoveryStorage = {
             throw error; // Zustand handles the hydration rejection; hasHydrated remains false.
         }
     }),
-    setItem: (key: string, value: string): Promise<void> =>
-        storageBusy ? serializeStorage(() => AsyncStorage.setItem(key, value)) : AsyncStorage.setItem(key, value),
-    removeItem: (key: string): Promise<void> => storageBusy
-        ? serializeStorage(() => AsyncStorage.removeItem(key)) : AsyncStorage.removeItem(key),
+    setItem: (key: string, value: string) => serializeStorage(() => AsyncStorage.setItem(key, value)),
+    removeItem: (key: string) => serializeStorage(() => AsyncStorage.removeItem(key)),
 };
 
-export const useGameStore = create<GameState>()(
-    persist(
-        (set, get) => ({
+function persistedGameState(state: GameState) {
+    return {
+        players: state.players,
+        matches: state.matches,
+        currentMatch: state.currentMatch,
+        currentLegState: state.currentLegState,
+        currentLegId: state.currentLegId,
+        currentLegWins: state.currentLegWins,
+        aroundTheClockStatesByPlayer: state.aroundTheClockStatesByPlayer,
+        aroundTheClockSessions: state.aroundTheClockSessions,
+        aroundTheClockPlayerIds: state.aroundTheClockPlayerIds,
+        aroundTheClockCurrentPlayerIndex: state.aroundTheClockCurrentPlayerIndex,
+        aroundTheClockDartInTurn: state.aroundTheClockDartInTurn,
+        aroundTheClockStartedAt: state.aroundTheClockStartedAt,
+        aroundTheClockWinnerPlayerId: state.aroundTheClockWinnerPlayerId,
+        aroundTheClockUndoStack: state.aroundTheClockUndoStack,
+    };
+}
+
+type PersistedGameState = Partial<ReturnType<typeof persistedGameState>>;
+type GamePersistence = [['zustand/persist', PersistedGameState]];
+const confirmation = createX01Confirmation({
+    read: () => AsyncStorage.getItem(gameStorageKey),
+    write: candidate => AsyncStorage.setItem(gameStorageKey, candidate),
+    enqueue: serializeStorage,
+});
+export const getX01ConfirmationStatus = confirmation.status;
+export const subscribeX01ConfirmationStatus = confirmation.subscribe;
+
+const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, get, api) => {
+    const isCurrent = (context: X01InputContext) => !staleInput(get(), context);
+    let publishingMutation = 0;
+    function saveMutation<T>(save: () => T) {
+        // Zustand notifies subscribers before its persistence adapter enqueues
+        // the write. A subscriber cannot move a confirmation ahead of that write.
+        publishingMutation++;
+        try {
+            return save();
+        } finally {
+            publishingMutation--;
+        }
+    }
+    // Use the vanilla setter for an acknowledged transition. Calling the
+    // persist-wrapped setter here would write the same snapshot again.
+    const publishConfirmed = (result: X01OperationResult) => publish(result.state);
+
+    const initialize: StateCreator<GameState> = save => {
+        const set = (update: Partial<GameState> | ((state: GameState) => Partial<GameState>)) => {
+            if (confirmation.locked()) return;
+            saveMutation(() => save(update));
+            confirmation.discardIfStale(isCurrent);
+        };
+        return {
             players: [],
             matches: [],
 
@@ -250,6 +303,7 @@ export const useGameStore = create<GameState>()(
             aroundTheClockUndoStack: [],
 
             addPlayer: (name, nickname, flag) => {
+                if (confirmation.locked()) return;
                 const newPlayer: Player = {
                     id: uuid(),
                     name,
@@ -274,7 +328,8 @@ export const useGameStore = create<GameState>()(
                 }));
             },
 
-            startMatch: ({ playerIds, startScore, bestOfLegs }) => {
+            startMatch: ({ playerIds, startScore, bestOfLegs, visitCompletionPolicy }) => {
+                if (confirmation.locked()) return;
                 const { matches, currentMatch } = get();
                 const now = new Date().toISOString();
                 const matchId = uuid();
@@ -291,6 +346,7 @@ export const useGameStore = create<GameState>()(
                     mode: 'X01',
                     startScore,
                     bestOfLegs: normalizedBestOfLegs,
+                    visitCompletionPolicy: resolveVisitCompletionPolicy(visitCompletionPolicy),
                     createdAt: now,
                     status: 'IN_PROGRESS',
                     playerIds,
@@ -366,6 +422,7 @@ export const useGameStore = create<GameState>()(
             },
 
             addDart: (segment, multiplier, expectedLegId) => {
+                if (confirmation.locked()) return { state: get(), outcome: 'unchanged', matchFinished: false };
                 const input = { kind: 'dart', source: 'keypad', landing: segment === 0
                     ? { kind: 'miss' }
                     : segment === 25 ? { kind: 'bull', multiplier }
@@ -377,6 +434,7 @@ export const useGameStore = create<GameState>()(
 
             recordDetailedDart: (input, context) => {
                 const state = get();
+                if (confirmation.locked()) return { state, outcome: 'unchanged', matchFinished: false };
                 const blocked = staleInput(state, context);
                 if (blocked) return blocked;
                 const result = recordX01Dart(state, context.legId, input, operationMetadata());
@@ -385,6 +443,7 @@ export const useGameStore = create<GameState>()(
             },
 
             undoDart: (context, wholeVisit = false) => {
+                if (confirmation.locked()) return;
                 const state = get();
                 const { currentLegState } = state;
                 if (context && staleInput(state, context)) return;
@@ -415,6 +474,7 @@ export const useGameStore = create<GameState>()(
                         winnerPlayerId: undefined,
                         turnStartRemaining: remainingBefore,
                         turnDarts: restoredTurnDarts,
+                        turnStatus: lastVisit.isBust ? 'BUST' : 'IN_PROGRESS',
                         scoresByPlayer: {
                             ...leg.scoresByPlayer,
                             [lastVisit.playerId]: lastVisit.isBust ? remainingBefore : lastVisit.remainingAfter,
@@ -429,6 +489,9 @@ export const useGameStore = create<GameState>()(
 
             endTurn: (expectedLegId, context) => {
                 const state = get();
+                if (confirmation.locked() || resolveVisitCompletionPolicy(state.currentMatch?.visitCompletionPolicy) === 'manual') {
+                    return { state, outcome: 'unchanged', matchFinished: false };
+                }
                 const blocked = context && staleInput(state, context);
                 if (blocked) return blocked;
                 const result = endX01Turn(state, expectedLegId, operationMetadata());
@@ -436,8 +499,34 @@ export const useGameStore = create<GameState>()(
                 return result;
             },
 
+            confirmX01Visit: context => {
+                const state = get();
+                if (publishingMutation || gameHydrationStatus.status !== 'ready'
+                    || resolveVisitCompletionPolicy(state.currentMatch?.visitCompletionPolicy) !== 'manual') return Promise.resolve(undefined);
+                return confirmation.confirm(context, state, isCurrent, () => {
+                    const result = endX01Turn(state, context.legId, operationMetadata());
+                    return result.state === state ? undefined : result;
+                }, result => {
+                    const { currentMatch, currentLegId, currentLegState, currentLegWins } = result.state;
+                    // Keep the original transition/IDs but include any unrelated
+                    // edits made after a known, unsuccessful save.
+                    const updatedMatch = result.state.matches.find(match => match.id === context.matchId);
+                    const matches = result.outcome === 'visit-completed' || !updatedMatch
+                        ? state.matches
+                        : [...state.matches.filter(match => match.id !== context.matchId), updatedMatch];
+                    const next = { ...state, currentMatch, currentLegId, currentLegState, currentLegWins, matches };
+                    return {
+                        result: { ...result, state: next },
+                        candidate: JSON.stringify({ state: persistedGameState(next), version: gameStorageVersion }),
+                    };
+                }, publishConfirmed);
+            },
+
+            checkX01Confirmation: () => confirmation.check(publishConfirmed),
+
             // Compatibility for callers recovering an old committed checkout.
             finishLegIfNeeded: () => {
+                if (confirmation.locked()) return { matchFinished: false };
                 const result = completeX01LegIfNeeded(get(), operationMetadata());
                 if (result.state !== get()) set(result.state);
                 return { matchFinished: result.matchFinished, matchId: result.matchId };
@@ -561,10 +650,13 @@ export const useGameStore = create<GameState>()(
                     aroundTheClockUndoStack: [],
                 });
             },
-        }),
+        };
+    };
+    const initial = persist<GameState, [], [], PersistedGameState>(
+        initialize,
         {
-            name: 'darts-tracker-store-v1',
-            version: 4,
+            name: gameStorageKey,
+            version: gameStorageVersion,
             storage: createJSONStorage(() => recoveryStorage),
             onRehydrateStorage: () => {
                 publishHydrationStatus({ status: 'loading' });
@@ -682,27 +774,27 @@ export const useGameStore = create<GameState>()(
                     aroundTheClockUndoStack: state.aroundTheClockUndoStack ?? [],
                 };
 
-                return state as GameState;
+                return state;
             },
-            partialize: state => ({
-                players: state.players,
-                matches: state.matches,
-                currentMatch: state.currentMatch,
-                currentLegState: state.currentLegState,
-                currentLegId: state.currentLegId,
-                currentLegWins: state.currentLegWins,
-                aroundTheClockStatesByPlayer: state.aroundTheClockStatesByPlayer,
-                aroundTheClockSessions: state.aroundTheClockSessions,
-                aroundTheClockPlayerIds: state.aroundTheClockPlayerIds,
-                aroundTheClockCurrentPlayerIndex: state.aroundTheClockCurrentPlayerIndex,
-                aroundTheClockDartInTurn: state.aroundTheClockDartInTurn,
-                aroundTheClockStartedAt: state.aroundTheClockStartedAt,
-                aroundTheClockWinnerPlayerId: state.aroundTheClockWinnerPlayerId,
-                aroundTheClockUndoStack: state.aroundTheClockUndoStack,
-            }),
+            partialize: persistedGameState,
         }
-    )
-);
+    )(publish, get, api);
+
+    const store = api as Mutate<StoreApi<GameState>, GamePersistence>;
+    const setState = store.setState;
+    store.setState = ((...args: Parameters<typeof setState>) => {
+        if (confirmation.locked()) return;
+        const pending = saveMutation(() => setState(...args));
+        confirmation.discardIfStale(isCurrent);
+        return pending;
+    }) as typeof setState;
+    const { clearStorage, rehydrate } = store.persist;
+    store.persist.clearStorage = () => { if (!confirmation.locked()) clearStorage(); };
+    store.persist.rehydrate = () => confirmation.locked() ? Promise.resolve() : rehydrate();
+    return initial;
+};
+
+export const useGameStore = create<GameState>()(createGameState);
 
 // This event runs after hasHydrated becomes true, including automatic startup.
 // recoveryStorage is async, so registration precedes startup completion.

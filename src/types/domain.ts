@@ -4,6 +4,7 @@ export type DartMultiplier = 1 | 2 | 3;
 
 export type GameMode = 'X01' | 'AROUND_THE_CLOCK';
 export type MatchStatus = 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED';
+export type X01VisitCompletionPolicy = 'automatic' | 'manual';
 
 export interface Player {
     id: string;
@@ -20,6 +21,7 @@ export interface Match {
     startScore: number;
     bestOfLegs?: number;
     bestOfSets?: number;
+    visitCompletionPolicy?: X01VisitCompletionPolicy;
     createdAt: string;
     status: MatchStatus;
     finishedAt?: string;

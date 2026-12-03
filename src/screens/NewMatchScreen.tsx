@@ -20,6 +20,8 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
 import { getFlagEmoji, getCountryName } from '../utils/flags';
+import { InputModeSelector } from '../components/DartboardInputModeSelector';
+import type { X01VisitCompletionPolicy } from '../types/domain';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'NewMatch'>;
 
@@ -28,6 +30,7 @@ type FormatType = 'single' | 'bestOf';
 
 
 const MAX_PLAYERS = 4;
+const visitPolicies = [{ id: 'automatic', label: 'Automatic' }, { id: 'manual', label: 'Manual' }] as const;
 
 export default function NewMatchScreen({ navigation }: Props) {
     const theme = useAppTheme();
@@ -53,6 +56,7 @@ export default function NewMatchScreen({ navigation }: Props) {
     const [startScore, setStartScore] = useState<number>(501);
     const [formatType, setFormatType] = useState<FormatType>('single');
     const [bestOfLegs, setBestOfLegs] = useState<number>(3);
+    const [visitCompletionPolicy, setVisitCompletionPolicy] = useState<X01VisitCompletionPolicy>('automatic');
 
     // Practice settings
     const [maxTarget, setMaxTarget] = useState<number>(20);
@@ -112,6 +116,7 @@ export default function NewMatchScreen({ navigation }: Props) {
                 playerIds: selectedPlayerIds,
                 startScore,
                 bestOfLegs: legs,
+                visitCompletionPolicy,
             });
 
             navigation.navigate('Scoreboard');
@@ -372,6 +377,15 @@ export default function NewMatchScreen({ navigation }: Props) {
                                         </Text>
                                     </View>
                                 )}
+                            </Section>
+                            <Section title="Visit completion">
+                                <InputModeSelector compact label="Visit completion" options={visitPolicies}
+                                    value={visitCompletionPolicy} onChange={setVisitCompletionPolicy} />
+                                <Text style={styles.helpText}>
+                                    {visitCompletionPolicy === 'automatic'
+                                        ? 'The visit ends after three darts, a bust or a checkout.'
+                                        : 'Review your darts before confirming the visit, including busts and checkouts.'}
+                                </Text>
                             </Section>
                         </>
                     )}

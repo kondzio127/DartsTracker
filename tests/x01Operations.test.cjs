@@ -52,3 +52,21 @@ test('recovery does not duplicate a leg already archived under the active leg ID
   assert.equal(recovered.state.currentLegWins.a, 1);
   assert.equal(operations.completeX01LegIfNeeded(recovered.state, metadata).state, recovered.state);
 });
+
+test('Manual policy defers the engine checkout until the existing guarded turn operation commits', () => {
+  start(50);
+  const before = game();
+  const state = { ...before, currentMatch: { ...before.currentMatch, visitCompletionPolicy: 'manual' } };
+  const input = { kind: 'dart', source: 'dartboard', landing: { kind: 'bull', multiplier: 2 } };
+  const draft = operations.recordX01Dart(state, state.currentLegId, input, metadata);
+  assert.equal(draft.outcome, 'dart-recorded');
+  assert.equal(before.currentLegState.turnDarts.length, 0);
+  assert.equal(operations.x01VisitAction(draft.state.currentLegState, 'manual'), 'Confirm Checkout');
+  assert.equal(draft.state.currentLegState.winnerPlayerId, undefined);
+  assert.equal(operations.recordX01Dart(draft.state, state.currentLegId, input, metadata).state, draft.state);
+  assert.equal(operations.completeX01LegIfNeeded(draft.state, metadata).state, draft.state);
+  assert.equal(operations.endX01Turn(draft.state, 'older-leg', metadata).state, draft.state);
+  const committed = operations.endX01Turn(draft.state, state.currentLegId, metadata);
+  assert.equal(committed.outcome, 'match-completed');
+  assert.deepEqual(committed.state.matches[0].legs[0].visits[0].scores, [50]);
+});

@@ -9,10 +9,12 @@ import type {
     DartboardInputMode, DartboardPoint, DartboardSelection, PrecisionEvent, PrecisionGesture, SubmitBoardDart,
 } from '../engine/dartboardSelection';
 import { getLandingScore } from '../engine/scoringValidation';
+import type { BoardTarget } from '../types/scoring';
 import { useAppTheme } from '../theme/useAppTheme';
 import DartboardPrecisionSurface from './DartboardPrecisionSurface';
 import { landingLabel } from './DartboardVisitCards';
-import { magnifierCorner } from './dartboardLayout';
+import { boardLabels, boardPoint, magnifierCorner, markerBadgeRadius, placeDartBadges, targetRegions } from './dartboardLayout';
+import type { PlacedDart } from './dartboardLayout';
 
 export type DartboardMarker = { index: number; selection: DartboardSelection };
 
@@ -26,6 +28,7 @@ type Props = {
     size?: number;
     viewport?: { width: number; height: number };
     showInstructions?: boolean;
+    recommendationTarget?: BoardTarget;
 };
 
 const boardColors = {
@@ -37,18 +40,15 @@ const viewBox = `${-faceRadius} ${-faceRadius} ${faceRadius * 2} ${faceRadius * 
 const [bullseye, outerBull] = DARTBOARD_BANDS;
 const ringWires = DARTBOARD_BANDS.slice(0, -1);
 const scoringRadius = ringWires[ringWires.length - 1].outerRadius;
-const labelRadius = (scoringRadius + faceRadius) / 2;
+const markerInk = '#17202a';
+const markerPaper = '#fff7dd';
 const numberFont = Platform.select({ android: 'sans-serif', ios: 'Helvetica Neue', default: 'system-ui' });
 
-function polarPoint(radius: number, angle: number) {
-    return { x: radius * Math.sin(angle), y: -radius * Math.cos(angle) };
-}
-
 function wedgePath(inner: number, outer: number, start: number, end: number) {
-    const a = polarPoint(outer, start);
-    const b = polarPoint(outer, end);
-    const c = polarPoint(inner, end);
-    const d = polarPoint(inner, start);
+    const a = boardPoint(outer, start);
+    const b = boardPoint(outer, end);
+    const c = boardPoint(inner, end);
+    const d = boardPoint(inner, start);
     return `M ${a.x} ${a.y} A ${outer} ${outer} 0 0 1 ${b.x} ${b.y} L ${c.x} ${c.y} A ${inner} ${inner} 0 0 0 ${d.x} ${d.y} Z`;
 }
 
@@ -73,14 +73,9 @@ const wedges = DARTBOARD_BANDS.flatMap((band, bandIndex) => {
     });
 });
 
-const labels = DARTBOARD_SECTORS.map(({ segment, startAngle, endAngle }) => ({
-    segment,
-    ...polarPoint(labelRadius, (startAngle + endAngle) / 2),
-}));
-
 const sectorWires = DARTBOARD_SECTORS.map(({ startAngle }) => {
-    const inner = polarPoint(outerBull.outerRadius, startAngle);
-    const outer = polarPoint(scoringRadius, startAngle);
+    const inner = boardPoint(outerBull.outerRadius, startAngle);
+    const outer = boardPoint(scoringRadius, startAngle);
     return `M ${inner.x} ${inner.y} L ${outer.x} ${outer.y}`;
 });
 
@@ -88,8 +83,8 @@ const circularWires = ringWires.map(({ outerRadius }) => circlePath(outerRadius)
 // Stroke the compound path once so intersections share the same antialiasing pass.
 const wirePath = [...sectorWires, ...circularWires].join(' ');
 const darkSectors = DARTBOARD_SECTORS.filter((_, index) => index % 2 === 0).map(({ segment, startAngle, endAngle }) => {
-    const start = polarPoint(scoringRadius, startAngle);
-    const end = polarPoint(scoringRadius, endAngle);
+    const start = boardPoint(scoringRadius, startAngle);
+    const end = boardPoint(scoringRadius, endAngle);
     return { segment, path: `M 0 0 L ${start.x} ${start.y} A ${scoringRadius} ${scoringRadius} 0 0 1 ${end.x} ${end.y} Z` };
 });
 const redRings = DARTBOARD_BANDS.flatMap(({ kind, outerRadius }, index) =>
@@ -99,26 +94,67 @@ const redRings = DARTBOARD_BANDS.flatMap(({ kind, outerRadius }, index) =>
 ).join(' ');
 const greenWedges = wedges.filter(wedge => wedge.fill === boardColors.green);
 
-type DartMarker = { index: number; point: DartboardPoint; badge: DartboardPoint };
-
-function placeMarkers(visit: readonly DartboardMarker[]) {
-    const markers: DartMarker[] = [];
-    const badgeDistance = 0.137;
-    const directionCount = 8;
-    visit.forEach(({ selection, index }) => {
-        const candidates = Array.from({ length: directionCount }, (_, step) => {
-            const offset = polarPoint(badgeDistance, (1 + index * 3 + step) * Math.PI / 4);
-            return { x: selection.x + offset.x, y: selection.y + offset.y };
-        });
-        const badge = candidates.find(candidate => markers.every(({ badge }) =>
-            Math.hypot(candidate.x - badge.x, candidate.y - badge.y) >= 0.122,
-        )) ?? candidates[0];
-        markers.push({ index, point: selection, badge });
+function recommendationTint(accent: string): string {
+    // A little board cream keeps warm accents distinguishable on red scoring bands.
+    const channels = [1, 3, 5].map(offset => {
+        const tint = Number.parseInt(accent.slice(offset, offset + 2), 16);
+        const cream = Number.parseInt(boardColors.cream.slice(offset, offset + 2), 16);
+        return Math.round(tint * 0.55 + cream * 0.45).toString(16).padStart(2, '0');
     });
-    return markers;
+    return `#${channels.join('')}`;
 }
 
-const BoardFace = React.memo(function BoardFace() {
+function RecommendationHighlight({ target, color }: { target: BoardTarget; color: string }) {
+    return (
+        <G testID="dartboard-recommendation" pointerEvents="none" accessible={false} aria-hidden
+            fill={color} fillOpacity={0.3}>
+            {targetRegions(target).map(({ kind, inner, outer, sector }) => {
+                const inset = Math.min(0.01, (outer - inner) / 4);
+                let fill: React.ReactNode;
+                let outline: string;
+                if (sector) {
+                    const { startAngle, endAngle } = sector;
+                    const angularLimit = (endAngle - startAngle) / 3;
+                    const turn = (radius: number) => Math.min(angularLimit, Math.asin(Math.min(1, inset / radius)));
+                    const inside = inner + inset, outside = outer - inset;
+                    const a = boardPoint(outside, startAngle + turn(outside));
+                    const b = boardPoint(outside, endAngle - turn(outside));
+                    const c = boardPoint(inside, endAngle - turn(inside));
+                    const d = boardPoint(inside, startAngle + turn(inside));
+                    outline = `M ${a.x} ${a.y} A ${outside} ${outside} 0 0 1 ${b.x} ${b.y} L ${c.x} ${c.y} A ${inside} ${inside} 0 0 0 ${d.x} ${d.y} Z`;
+                    fill = <Path testID={`recommended-${kind}-${sector.segment}`} d={wedgePath(inner, outer, startAngle, endAngle)} />;
+                } else if (inner > 0) {
+                    outline = circlePath(outer - inset) + ' ' + circlePath(inner + inset);
+                    fill = <Path testID="recommended-outer-bull" d={circlePath(outer) + ' ' + circlePath(inner)} fillRule="evenodd" />;
+                } else {
+                    outline = circlePath(outer - inset);
+                    fill = <Circle testID="recommended-inner-bull" r={outer} />;
+                }
+                return (
+                    <React.Fragment key={kind}>
+                        {fill}
+                        <Path d={outline} fill="none" stroke={markerInk} strokeWidth={0.013} />
+                        <Path testID="recommendation-outline" d={outline} fill="none" stroke={markerPaper} strokeWidth={0.0065} />
+                    </React.Fragment>
+                );
+            })}
+        </G>
+    );
+}
+
+function LandingDots({ markers, magnified = false }: { markers: readonly DartboardMarker[]; magnified?: boolean }) {
+    return (
+        <G testID={magnified ? 'magnified-landing-dots' : 'dartboard-landing-dots'} pointerEvents="none" aria-hidden>
+            {markers.map(({ index, selection }) => (
+                <Circle key={index} cx={selection.x} cy={selection.y} r={magnified ? 0.0055 : 0.008}
+                    fill={markerPaper} stroke={markerInk} strokeWidth={0.0035} />
+            ))}
+        </G>
+    );
+}
+
+const BoardFace = React.memo(function BoardFace({ recommendationTarget }: { recommendationTarget?: BoardTarget }) {
+    const theme = useAppTheme();
     return (
         <>
             <Circle r={faceRadius} fill={boardColors.surround} />
@@ -131,10 +167,11 @@ const BoardFace = React.memo(function BoardFace() {
             ))}
             <Circle r={outerBull.outerRadius} fill={boardColors.green} />
             <Circle r={bullseye.outerRadius} fill={boardColors.red} />
+            {recommendationTarget && <RecommendationHighlight target={recommendationTarget} color={recommendationTint(theme.accent)} />}
             <G testID="dartboard-wire-layer">
                 <Path d={wirePath} fill="none" stroke={boardColors.wire} strokeWidth={0.008} strokeLinecap="round" />
             </G>
-            {labels.map(({ segment, x, y }) => (
+            {boardLabels.map(({ segment, x, y }) => (
                 <SvgText key={segment} x={x} y={y + 0.033} fill={boardColors.cream}
                     fontFamily={numberFont} fontSize={0.093} fontWeight="700" textAnchor="middle">
                     {segment}
@@ -146,7 +183,11 @@ const BoardFace = React.memo(function BoardFace() {
 
 type PrecisionPreview = { point: DartboardPoint; corner: ReturnType<typeof magnifierCorner> };
 
-function DartboardMagnifier({ point, corner, boardWidth }: PrecisionPreview & { boardWidth: number }) {
+function DartboardMagnifier({ point, corner, boardWidth, recommendationTarget, markers }: PrecisionPreview & {
+    boardWidth: number;
+    recommendationTarget?: BoardTarget;
+    markers: readonly DartboardMarker[];
+}) {
     const theme = useAppTheme();
     const { fontScale } = useWindowDimensions();
     const { x, y } = point;
@@ -162,12 +203,13 @@ function DartboardMagnifier({ point, corner, boardWidth }: PrecisionPreview & { 
             { backgroundColor: theme.surface, borderColor: theme.accent },
         ]}>
             <Svg width={magnifierSize} height={magnifierSize} viewBox={zoomBox}>
-                <BoardFace />
-                <G stroke={boardColors.black} strokeWidth={radius * 0.078}>
+                <BoardFace recommendationTarget={recommendationTarget} />
+                <LandingDots markers={markers} magnified />
+                <G pointerEvents="none" stroke={boardColors.black} strokeWidth={radius * 0.078}>
                     <Line x1={x - crosshair} y1={y} x2={x + crosshair} y2={y} />
                     <Line x1={x} y1={y - crosshair} x2={x} y2={y + crosshair} />
                 </G>
-                <G stroke={boardColors.cream} strokeWidth={radius * 0.035}>
+                <G pointerEvents="none" stroke={boardColors.cream} strokeWidth={radius * 0.035}>
                     <Line x1={x - crosshair} y1={y} x2={x + crosshair} y2={y} />
                     <Line x1={x} y1={y - crosshair} x2={x} y2={y + crosshair} />
                 </G>
@@ -241,7 +283,7 @@ function AssistedChooser({ selection, onCancel, onChoose }: {
 
 export default function VisualDartboard({
     markers: acceptedMarkers, disabled, mode, selectionKey, beginSelection, onSelectingChange,
-    size, viewport, showInstructions = true,
+    size, viewport, showInstructions = true, recommendationTarget,
 }: Props) {
     const theme = useAppTheme();
     const window = useWindowDimensions();
@@ -279,7 +321,12 @@ export default function VisualDartboard({
         ? wedges.find(wedge => wedge.segment === lastLanding.segment && wedge.region === region)
         : undefined;
     const highlightedBull = region === 'bullseye' ? bullseye : region === 'outer-bull' ? outerBull : undefined;
-    const markers = placeMarkers(acceptedMarkers);
+    const previousBadges = useRef<readonly PlacedDart[]>([]);
+    const markers = placeDartBadges(acceptedMarkers, recommendationTarget, previousBadges.current);
+    useLayoutEffect(() => { previousBadges.current = markers; });
+    const outlineOverlaps = lastLanding && recommendationTarget && lastLanding.kind === recommendationTarget.kind
+        && lastLanding.multiplier === recommendationTarget.multiplier
+        && (lastLanding.kind === 'bull' || (recommendationTarget.kind === 'number' && lastLanding.segment === recommendationTarget.segment));
 
     function selectDart(point: DartboardPoint) {
         const press = pressSubmission.current;
@@ -332,9 +379,9 @@ export default function VisualDartboard({
         <View style={[styles.layout, size !== undefined && { width: size }]}>
             <View style={styles.board} onLayout={event => setBoardWidth(event.nativeEvent.layout.width)}>
                 <Svg width="100%" height="100%" viewBox={viewBox}>
-                    <BoardFace />
-                    {(highlightedWedge || highlightedBull) && (
-                        <G testID="dartboard-highlight" fill="none">
+                    <BoardFace recommendationTarget={recommendationTarget} />
+                    {!outlineOverlaps && (highlightedWedge || highlightedBull) && (
+                        <G testID="dartboard-highlight" fill="none" pointerEvents="none" aria-hidden>
                             {highlightedWedge ? (
                                 <>
                                     <Path d={highlightedWedge.path} stroke={boardColors.black} strokeWidth={0.017} />
@@ -348,30 +395,34 @@ export default function VisualDartboard({
                             )}
                         </G>
                     )}
-                    {markers.map(({ index, point, badge }) => (
-                        <G key={index} strokeLinecap="round">
-                            <Line x1={point.x} y1={point.y} x2={badge.x} y2={badge.y}
-                                stroke={boardColors.black} strokeWidth={0.021} />
-                            <Line x1={point.x} y1={point.y} x2={badge.x} y2={badge.y}
-                                stroke={theme.accent} strokeWidth={0.011} />
-                        </G>
-                    ))}
-                    {markers.map(({ index, point }) => (
-                        <Circle key={index} cx={point.x} cy={point.y} r={0.018}
-                            fill={boardColors.cream} stroke={boardColors.black} strokeWidth={0.009} />
-                    ))}
-                    {markers.map(({ index, badge }) => (
-                        <G key={index} testID={`dartboard-marker-${index + 1}`}>
-                            <Circle cx={badge.x} cy={badge.y} r={0.051}
-                                fill={theme.accent} stroke={boardColors.black} strokeWidth={0.012} />
-                            <SvgText x={badge.x} y={badge.y + 0.023} fontFamily={numberFont}
-                                fontSize={0.066} fontWeight="800" fill={theme.onAccent} textAnchor="middle">
-                                {index + 1}
-                            </SvgText>
-                        </G>
-                    ))}
+                    <G pointerEvents="none" aria-hidden>
+                        {markers.map(({ index, selection: point, badge }) => {
+                            const length = Math.hypot(badge.x - point.x, badge.y - point.y);
+                            if (length <= markerBadgeRadius + 0.012) return null;
+                            const dx = (badge.x - point.x) / length, dy = (badge.y - point.y) / length;
+                            const line = { x1: point.x + dx * 0.012, y1: point.y + dy * 0.012,
+                                x2: badge.x - dx * markerBadgeRadius, y2: badge.y - dy * markerBadgeRadius };
+                            return (
+                                <G key={index} strokeLinecap="round">
+                                    <Line {...line} stroke={markerInk} strokeWidth={0.011} />
+                                    <Line {...line} stroke={markerPaper} strokeWidth={0.0045} />
+                                </G>
+                            );
+                        })}
+                        <LandingDots markers={acceptedMarkers} />
+                        {markers.map(({ index, badge }) => (
+                            <G key={index} testID={`dartboard-marker-${index + 1}`}>
+                                <Circle cx={badge.x} cy={badge.y} r={markerBadgeRadius}
+                                    fill={markerInk} stroke={markerPaper} strokeWidth={0.006} />
+                                <SvgText x={badge.x} y={badge.y + 0.025} fontFamily={numberFont}
+                                    fontSize={0.074} fontWeight="800" fill={markerPaper} textAnchor="middle">
+                                    {index + 1}
+                                </SvgText>
+                            </G>
+                        ))}
+                    </G>
                 </Svg>
-                {preview && boardWidth > 0 && <DartboardMagnifier {...preview} boardWidth={boardWidth} />}
+                {preview && boardWidth > 0 && <DartboardMagnifier {...preview} boardWidth={boardWidth} recommendationTarget={recommendationTarget} markers={acceptedMarkers} />}
                 {mode === 'precision' ? (
                     <DartboardPrecisionSurface disabled={disabled} width={boardWidth} onGesture={handlePrecision} />
                 ) : (

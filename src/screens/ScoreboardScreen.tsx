@@ -3,7 +3,7 @@ import { useAppTheme } from '../theme/useAppTheme';
 import type { ThemeTokens } from '../theme/themes';
 import Text from '../theme/ThemedText';
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Platform, View, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { Platform, View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import type { GestureResponderEvent, PressableProps } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -12,7 +12,8 @@ import type { RootStackParamList } from '../navigation/RootNavigator';
 import { getX01ConfirmationStatus, subscribeX01ConfirmationStatus, useGameStore } from '../store/gameStore';
 import type { X01InputContext, X01InputResult } from '../store/gameStore';
 import { resolveVisitCompletionPolicy, x01VisitAction } from '../application/x01Operations';
-import { getLegAverage, getCheckoutAdvice, computeDartScore } from '../engine/x01';
+import { getLegAverage, computeDartScore } from '../engine/x01';
+import { getX01Recommendation, recommendationTargetLabel } from '../engine/x01Recommendations';
 import type { DartThrow } from '../engine/x01';
 import type { DartMultiplier } from '../types/domain';
 import type { BoardNumber, DartLanding, DetailedDartInput } from '../types/scoring';
@@ -21,6 +22,7 @@ import type { DartboardInputMode, DartboardSelection } from '../engine/dartboard
 import DartboardInputModeSelector, { InputModeSelector } from '../components/DartboardInputModeSelector';
 import DartboardVisitCards from '../components/DartboardVisitCards';
 import VisualDartboard from '../components/VisualDartboard';
+import ScoreboardModeMenu from '../components/ScoreboardModeMenu';
 import { fitBoardDiameter } from '../components/dartboardLayout';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Scoreboard'>;
@@ -98,6 +100,7 @@ function isUnpairedPointerClick(event: GestureResponderEvent) {
 }
 
 export default function ScoreboardScreen({ navigation }: Props) {
+    const { fontScale } = useWindowDimensions();
     const theme = useAppTheme();
     const styles = useMemo(() => createStyles(theme), [theme]);
     const showAlert = useAppAlert();
@@ -118,6 +121,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const [multiplier, setMultiplier] = useState<DartMultiplier>(1);
     const [method, setMethod] = useState<InputMethod>('keypad');
     const [mode, setMode] = useState<DartboardInputMode>('direct');
+    const [highlightTarget, setHighlightTarget] = useState(false);
+    const [guideFocused, setGuideFocused] = useState(false);
     const [selecting, setSelecting] = useState(false);
     const [viewport, setViewport] = useState({ width: 0, height: 0 });
     const [headerHeight, setHeaderHeight] = useState(0);
@@ -140,6 +145,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const selectionKey = useMemo(() => ({ context, revision, headerHeight, visitHeight }), [context, revision, headerHeight, visitHeight]);
     const measured = viewport.width > 0 && headerHeight > 0 && visitHeight > 0;
     const roomy = viewport.height >= 700;
+    const compactToolbar = viewport.height > 0 && viewport.height <= 640 && viewport.width >= 304
+        && viewport.width <= 460 && fontScale <= 1.15;
     const boardSize = measured ? fitBoardDiameter(
         Math.min(viewport.width, 620) - 2 * contentPadding,
         viewport.height - headerHeight - visitHeight - 2 * (contentPadding + contentGap),
@@ -157,6 +164,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const storageLocked = saving || recovery;
     const turnLocked = !context || storageLocked || dartsLeft === 0 || currentLegState?.turnStatus !== 'IN_PROGRESS';
     const canUndo = !storageLocked && (turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0);
+    const activeWins = legWins[currentPlayerId ?? ''] ?? 0;
+    const activeAverage = currentLegState && currentPlayerId ? getLegAverage(currentLegState, currentPlayerId).toFixed(1) : '0.0';
 
     useLayoutEffect(() => () => { focusRevision.current++; }, [focused]);
     useLayoutEffect(() => {
@@ -169,26 +178,34 @@ export default function ScoreboardScreen({ navigation }: Props) {
         });
     }, [turnDarts]);
 
-    const checkoutAdvice = useMemo(() => {
-        if (!currentLegState || !currentPlayerId || bustPending || checkoutPending) return null;
-        if (dartsLeft <= 0) return null;
-        if (remaining > 230) return null;
-        return getCheckoutAdvice(remaining, dartsLeft);
-    }, [currentLegState, currentPlayerId, dartsLeft, remaining, bustPending, checkoutPending]);
+    const recommendation = useMemo(() => focused && !turnLocked ? getX01Recommendation(remaining, dartsLeft) : null,
+        [focused, turnLocked, remaining, dartsLeft]);
+    const adviceTitle = recommendation?.kind === 'checkout' ? 'Checkout' : 'Setup';
+    const adviceLine = recommendation
+        ? recommendation.kind === 'checkout'
+            ? [recommendation.nextTarget, ...recommendation.remainingRoute].map(recommendationTargetLabel).join(' → ')
+            : `Aim ${recommendationTargetLabel(recommendation.nextTarget)} → leave ${recommendation.remainingAfterNext}`
+        : '';
 
     const openTipDetails = () => {
-        if (!checkoutAdvice) return;
-        if (checkoutAdvice.kind === 'checkout') {
-            showAlert('Checkout', `Remaining: ${remaining}\nDarts left: ${dartsLeft}\n\nRoute:\n${checkoutAdvice.route.join(' → ')}`);
+        if (!recommendation) return;
+        if (recommendation.kind === 'checkout') {
+            showAlert('Checkout', `Remaining: ${remaining}\nDarts left: ${dartsLeft}\n\nRoute:\n${adviceLine}`);
             return;
         }
-        const setup = checkoutAdvice.setup;
-        if (setup) {
-            showAlert('Setup', `${checkoutAdvice.message}\n\nAim: ${setup.aim}\nLeaves: ${setup.leaves}${setup.nextOut?.length ? `\n\nNext out:\n${setup.nextOut.join(' → ')}` : ''}`);
-            return;
-        }
-        showAlert('Setup', `${checkoutAdvice.message}\n\nRemaining: ${remaining}\nDarts left: ${dartsLeft}`);
+        const nextVisit = recommendation.nextVisitRoute.map(recommendationTargetLabel).join(' → ');
+        showAlert('Setup', `No checkout with ${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left.\n\n${adviceLine}\n\nNext visit: ${nextVisit}`);
     };
+
+    const toggleHighlight = () => setHighlightTarget(value => !value);
+    const guideKeyboard = Platform.OS === 'web' ? {
+        onKeyDown: (event: React.KeyboardEvent) => {
+            // React Native Web handles Enter on Pressable, but skips Space for switch roles.
+            if (event.key !== ' ') return;
+            event.preventDefault();
+            if (!event.repeat) toggleHighlight();
+        },
+    } : {};
 
     const confirmExit = useCallback(() => {
         if (storageLocked) return;
@@ -232,6 +249,56 @@ export default function ScoreboardScreen({ navigation }: Props) {
         latestRevision.current++;
         setRevision(latestRevision.current);
     };
+    const changeMethod = (next: InputMethod) => {
+        if (next === method) return;
+        cancelPending();
+        setMethod(next);
+    };
+    const changeBoardMode = (next: DartboardInputMode) => {
+        if (next === mode) return;
+        cancelPending();
+        setMode(next);
+    };
+    const renderGuide = (compact: boolean) => (
+        <Pressable accessibilityRole="switch" accessibilityLabel="Highlight target"
+            aria-checked={highlightTarget} accessibilityState={{ checked: highlightTarget }}
+            {...guideKeyboard} onPress={toggleHighlight}
+            onFocus={() => setGuideFocused(true)} onBlur={() => setGuideFocused(false)}
+            style={[styles.highlightToggle, compact && styles.compactGuide, highlightTarget && styles.highlightToggleOn,
+                guideFocused && styles.guideFocus]}>
+            <Text style={[styles.highlightLabel, highlightTarget && { color: theme.accent }]} numberOfLines={1}>
+                {highlightTarget ? '✓ Guide' : 'Guide'}
+            </Text>
+        </Pressable>
+    );
+    const statusLine = saving ? 'Saving visit…' : recovery ? 'Save needs checking'
+        : bustPending ? 'Bust pending · 0 credited' : checkoutPending ? 'Checkout pending'
+            : visitAction === 'Confirm Visit' ? 'Visit ready to confirm' : null;
+    const renderAdvice = (compact: boolean) => {
+        if (statusLine) return (
+            <View style={[styles.tipBar, compact && styles.compactAdvice]}>
+                <Text testID="x01-advice-status" accessibilityLiveRegion="polite" style={styles.tipLine}>{statusLine}</Text>
+            </View>
+        );
+        if (!recommendation) return compact ? <View style={styles.emptyAdvice} /> : null;
+        return (
+            <Pressable testID="x01-recommendation" accessibilityRole="button"
+                accessibilityLabel={`${adviceTitle}: ${adviceLine}`} accessibilityHint="Show route details"
+                onPress={openTipDetails} style={({ pressed }) => [styles.tipBar, compact && styles.compactAdvice, pressed && { opacity: 0.88 }]}>
+                {compact ? (
+                    <Text style={styles.compactAdviceText} numberOfLines={1}>
+                        {adviceTitle} · {recommendationTargetLabel(recommendation.nextTarget)}
+                    </Text>
+                ) : (
+                    <>
+                        <Text style={styles.tipTitle}>{adviceTitle}</Text>
+                        <Text style={styles.tipLine} numberOfLines={fontScale > 1.15 ? undefined : 1}>{adviceLine}</Text>
+                    </>
+                )}
+            </Pressable>
+        );
+    };
+
     const confirm = (captured: X01InputContext) => {
         const focusAtStart = focusRevision.current;
         if (!recovery && policy === 'automatic') {
@@ -316,7 +383,10 @@ export default function ScoreboardScreen({ navigation }: Props) {
                             <View style={styles.playerInfo}>
                                 <Text style={styles.playerMeta}>Leg {currentMatch.legs.length + 1} · Best of {currentMatch.bestOfLegs ?? 1}</Text>
                                 <Text style={styles.activeName} numberOfLines={1}>{nameOf(currentPlayerId)}</Text>
-                                <Text style={styles.playerMeta}>{legWins[currentPlayerId] ?? 0} leg wins · Avg {getLegAverage(currentLegState, currentPlayerId).toFixed(1)}</Text>
+                                <Text style={styles.playerMeta} numberOfLines={compactToolbar ? 1 : undefined}
+                                    accessibilityLabel={`${activeWins} leg wins, average ${activeAverage}`}>
+                                    {compactToolbar ? `${activeWins}W · ${activeAverage} avg` : `${activeWins} leg wins · Avg ${activeAverage}`}
+                                </Text>
                             </View>
                             <Text testID="x01-remaining" accessibilityLabel={`${remaining} remaining`} style={styles.activeRemaining}>{remaining}</Text>
                         </View>
@@ -335,44 +405,42 @@ export default function ScoreboardScreen({ navigation }: Props) {
                         )}
                     </View>
 
-                    {checkoutAdvice && (
-                        <Pressable accessibilityRole="button" accessibilityHint="Show route details"
-                            onPress={openTipDetails} style={({ pressed }) => [styles.tipBar, pressed && { opacity: 0.88 }]}>
-                            <Text style={styles.tipTitle}>{checkoutAdvice.kind === 'checkout' ? 'Checkout' : 'Setup'}</Text>
-                            <Text style={styles.tipLine} numberOfLines={1}>
-                                {checkoutAdvice.kind === 'checkout'
-                                    ? checkoutAdvice.route.join(' → ')
-                                    : checkoutAdvice.setup
-                                        ? `Aim ${checkoutAdvice.setup.aim} → leave ${checkoutAdvice.setup.leaves}`
-                                        : checkoutAdvice.message}
-                            </Text>
-                        </Pressable>
-                    )}
-
-                    <View style={styles.inputToolbar}>
-                        <View style={styles.methodGroup}>
-                            <InputModeSelector compact label="Scoring input" options={methods} value={method} onChange={next => {
-                                if (next === method) return;
-                                cancelPending();
-                                setMethod(next);
-                            }} />
+                    {compactToolbar ? (
+                        <View testID="x01-compact-toolbar" style={styles.compactToolbar}>
+                            <Pressable testID="x01-compact-input" accessibilityRole="button"
+                                accessibilityLabel={method === 'dartboard' ? 'Use Keypad' : 'Use Dartboard'}
+                                onPress={() => changeMethod(method === 'dartboard' ? 'keypad' : 'dartboard')} style={styles.compactInput}>
+                                <Text style={styles.highlightLabel}>{method === 'dartboard' ? 'Keypad' : 'Board'}</Text>
+                            </Pressable>
+                            {method === 'dartboard' && <ScoreboardModeMenu mode={mode} onChange={changeBoardMode} />}
+                            {renderAdvice(true)}
+                            {method === 'dartboard' && renderGuide(true)}
                         </View>
-                        {method === 'dartboard' && (
-                            <View style={styles.modeGroup}>
-                                <DartboardInputModeSelector compact mode={mode} onChange={next => {
-                                    if (next === mode) return;
-                                    cancelPending();
-                                    setMode(next);
-                                }} />
+                    ) : (
+                        <>
+                            <View style={styles.adviceRow}>
+                                {renderAdvice(false)}
+                                {method === 'dartboard' && renderGuide(false)}
                             </View>
-                        )}
-                    </View>
+                            <View style={styles.inputToolbar}>
+                                <View style={styles.methodGroup}>
+                                    <InputModeSelector compact label="Scoring input" options={methods} value={method} onChange={changeMethod} />
+                                </View>
+                                {method === 'dartboard' && (
+                                    <View style={styles.modeGroup}>
+                                        <DartboardInputModeSelector compact mode={mode} onChange={changeBoardMode} />
+                                    </View>
+                                )}
+                            </View>
+                        </>
+                    )}
                 </View>
 
                 {method === 'dartboard' ? (
                     focused && (
                         <View style={[styles.boardStage, !measured && styles.measuring]}>
                             <VisualDartboard mode={mode} disabled={turnLocked} markers={editableMarkers}
+                                recommendationTarget={highlightTarget ? recommendation?.nextTarget : undefined}
                                 size={boardSize} viewport={viewport} showInstructions={false}
                                 selectionKey={selectionKey} beginSelection={beginSelection} onSelectingChange={setSelecting} />
                         </View>
@@ -438,11 +506,6 @@ export default function ScoreboardScreen({ navigation }: Props) {
                 <View style={[styles.visitPanel, roomy && styles.roomyVisit]} onLayout={event => setVisitHeight(Math.ceil(event.nativeEvent.layout.height))}>
                     <DartboardVisitCards compact={!roomy} totalLabel={bustPending ? 'Attempted' : undefined}
                         darts={turnDarts.map(dart => ({ notation: formatDart(dart), score: dart.score }))} />
-                    {(bustPending || checkoutPending) && (
-                        <Text style={styles.visitNotice} accessibilityLiveRegion="polite">
-                            {bustPending ? 'Bust pending · 0 credited' : 'Checkout pending · confirm to finish the leg'}
-                        </Text>
-                    )}
                     {confirmationStatus.kind === 'retry' && (
                         <Text style={styles.saveNotice} accessibilityLiveRegion="polite">Visit not saved. Try again or use Undo.</Text>
                     )}
@@ -478,12 +541,18 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.background },
     content: { flexGrow: 1, width: '100%', maxWidth: 620, alignSelf: 'center', padding: contentPadding, gap: contentGap },
     header: { gap: contentGap },
+    compactToolbar: { flexDirection: 'row', alignItems: 'stretch', minHeight: 44, gap: 4 },
+    compactInput: { minWidth: 55, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+        borderRadius: 8, backgroundColor: theme.surface, paddingHorizontal: 4 },
+    compactGuide: { width: 60, paddingHorizontal: 2 },
+    emptyAdvice: { flex: 1 },
+    compactAdvice: { paddingHorizontal: 5 },
+    compactAdviceText: { flexShrink: 1, color: theme.foreground, fontSize: 11, fontWeight: '800' },
     inputToolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     methodGroup: { flexBasis: 122, flexGrow: 2 },
     modeGroup: { flexBasis: 174, flexGrow: 3 },
     boardStage: { flexGrow: 1, justifyContent: 'center' },
     visitPanel: { borderRadius: 12, padding: 8, gap: 7, backgroundColor: theme.surface },
-    visitNotice: { fontSize: 12, color: theme.muted },
     saveNotice: { fontSize: 12, color: theme.danger },
     roomyVisit: { padding: 12, gap: 9 },
     measuring: { opacity: 0 },
@@ -505,7 +574,13 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     actionsRow: { flexDirection: 'row', gap: 6 },
     miniBtn: { flexGrow: 1, minHeight: 44, borderColor: theme.border, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
     miniBtnText: { fontSize: 13, fontWeight: '900', textAlign: 'center' },
-    tipBar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.surface, borderRadius: 8, paddingHorizontal: 8, gap: 6 },
+    adviceRow: { minHeight: 44, flexDirection: 'row', alignItems: 'stretch', justifyContent: 'flex-end', gap: 6 },
+    tipBar: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.surface, borderRadius: 8, paddingHorizontal: 8, gap: 6 },
+    highlightToggle: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center',
+        borderWidth: 1, borderColor: theme.border, borderRadius: 8 },
+    highlightToggleOn: { backgroundColor: theme.selectedSurface, borderColor: theme.accent },
+    guideFocus: { borderColor: theme.foreground, shadowColor: theme.foreground, shadowOpacity: 0.5, shadowRadius: 2, elevation: 2 },
+    highlightLabel: { fontSize: 12, fontWeight: '700', color: theme.foreground },
     tipTitle: { fontSize: 12, fontWeight: '900', color: theme.accent },
     tipLine: { flex: 1, fontSize: 13, fontWeight: '900', color: theme.foreground },
     multRow: { flexDirection: 'row', gap: 6 },

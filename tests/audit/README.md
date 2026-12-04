@@ -33,5 +33,6 @@ Each mode uses a fresh temporary Chrome profile and a loopback debugging port. U
 
 - **Gameplay** creates four synthetic players and plays 12 matches through the UI. It reads browser storage to compare saved records with an independent ledger, and checks match, leg and player statistics in the UI.
 - **Fixtures** writes synthetic legacy records into its own fresh profile to check historical data coverage, contradictory landing metadata and time windows. Run it with a profile separate from gameplay and everyday browsing.
+- **Recommendations** is opt-in. Add `'recommendations'` to the PowerShell loop to use a third isolated profile. It starts synthetic in-progress matches at useful checkout scores, plays through the live UI, checks all four themes and four phone viewport sizes, and compares saved darts and Match Summary statistics with highlighting on and off. It saves review screenshots beside its JSON report.
 
 The browser audit runs separately from `npm test`. A failed assertion returns a nonzero exit code and records the screen and test data in the mode's report when the audit has started. Keep generated reports and temporary browser profiles outside the repository.

@@ -16,6 +16,8 @@ let cursor = 0;
 let pendingEffects = [];
 let focused;
 let replaced;
+let alerts;
+let fontScale;
 const navigation = {
   isFocused: () => focused,
   setOptions: () => {},
@@ -50,13 +52,15 @@ try {
     if (id === 'react-native') return {
       View: 'View', Pressable: 'Pressable', ScrollView: 'ScrollView',
       StyleSheet: { create: styles => styles }, Platform: { OS: 'android' },
+      useWindowDimensions: () => ({ fontScale }),
     };
     if (id === '@react-navigation/native') return { useIsFocused: () => focused };
     if (id === 'react-native-safe-area-context') return { SafeAreaView: 'SafeAreaView' };
     if (id.endsWith('/store/gameStore')) return { ...gameModule, useGameStore: selector => selector(store.getState()) };
-    if (id.endsWith('/useAppAlert')) return { useAppAlert: () => () => {} };
+    if (id.endsWith('/useAppAlert')) return { useAppAlert: () => (...args) => alerts.push(args) };
     if (id.endsWith('/useAppTheme')) return { useAppTheme: () => THEMES.neonArena };
     if (id.endsWith('/VisualDartboard')) return 'Board';
+    if (id.endsWith('/ScoreboardModeMenu')) return 'CompactModes';
     if (id.endsWith('/DartboardInputModeSelector')) return { __esModule: true, default: 'BoardModes', InputModeSelector: 'InputMethod' };
     if (id.endsWith('/DartboardVisitCards')) return 'VisitCards';
     if (id.endsWith('/ThemedText')) return 'Text';
@@ -81,9 +85,11 @@ function reset(score = 501, players = ['a', 'b'], bestOfLegs = 1, visitCompletio
   hooks = [];
   focused = true;
   replaced = [];
+  alerts = [];
+  fontScale = 1;
 }
 
-function find(predicate) {
+function find(predicate, required = true) {
   function walk(node) {
     if (Array.isArray(node)) return node.map(walk).find(Boolean);
     if (!React.isValidElement(node)) return undefined;
@@ -95,8 +101,8 @@ function find(predicate) {
   const effects = pendingEffects;
   effects.forEach(apply => apply());
   const node = walk(tree);
-  assert.ok(node, 'expected Scoreboard element');
-  return node.props;
+  if (required) assert.ok(node, 'expected Scoreboard element');
+  return node?.props;
 }
 
 const component = type => find(node => node.type === type);
@@ -105,6 +111,7 @@ const chooseMethod = value => component('InputMethod').onChange(value);
 const chooseMode = value => component('BoardModes').onChange(value);
 const board = () => component('Board');
 const cards = () => component('VisitCards').darts;
+const advice = () => find(node => node.props.testID === 'x01-recommendation', false)?.accessibilityLabel;
 const tap = label => {
   const press = button(label);
   press.onTouchStart?.();
@@ -115,7 +122,8 @@ test('the live board sits between the compact input toolbar and the visit contro
   reset();
   chooseMethod('dartboard');
   const [header, stage, footer] = React.Children.toArray(component('ScrollView').children);
-  const toolbar = React.Children.toArray(header.props.children).at(-1);
+  const scoringTools = React.Children.toArray(header.props.children).at(-1);
+  const toolbar = React.Children.toArray(scoringTools.props.children).at(-1);
   const groups = React.Children.toArray(toolbar.props.children);
   assert.deepEqual(groups.map(group => group.props.children.type), ['InputMethod', 'BoardModes']);
   assert.ok(groups.every(group => group.props.children.props.compact));
@@ -378,4 +386,142 @@ test('Scoreboard explains an uncertain save and Check Save acknowledges the chec
   await tick();
   assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
   assert.equal(writes, 1);
+});
+
+test('recommendations use the effective remaining score and change when a miss reduces the dart budget', () => {
+  reset(170, ['a', 'b'], 1, 'manual');
+  assert.equal(advice(), 'Checkout: T20 → T20 → BULL');
+  tap('Miss');
+  assert.equal(turn().scoresByPlayer.a, 170);
+  assert.equal(advice(), 'Setup: Aim T20 → leave 110');
+  tap(advice());
+  assert.equal(alerts.at(-1)[0], 'Setup');
+  assert.match(alerts.at(-1)[1], /No checkout with 2 darts left[\s\S]*Next visit: T20 → BULL/);
+  tap('Score 20');
+  assert.equal(advice(), 'Setup: Aim T20 → leave 90');
+  tap('Undo');
+  assert.equal(advice(), 'Setup: Aim T20 → leave 110');
+  tap('Undo');
+  assert.equal(advice(), 'Checkout: T20 → T20 → BULL');
+  tap('Miss');
+  const undo = button('Undo');
+  undo.onTouchStart();
+  undo.onLongPress();
+  undo.onPress();
+  assert.equal(advice(), 'Checkout: T20 → T20 → BULL');
+  reset(501);
+  assert.equal(advice(), undefined);
+});
+
+test('highlighting starts off, survives switching modes and does not invalidate an in-flight board action', () => {
+  reset(110);
+  chooseMethod('dartboard');
+  chooseMode('precision');
+  assert.equal(advice(), 'Checkout: T20 → BULL');
+  assert.equal(board().recommendationTarget, undefined);
+  const submit = board().beginSelection();
+  tap('Highlight target');
+  assert.deepEqual(board().recommendationTarget, { kind: 'number', segment: 20, multiplier: 3 });
+  submit(treble20);
+  assert.deepEqual(board().recommendationTarget, { kind: 'bull', multiplier: 2 });
+  assert.equal(cards().length, 1);
+  chooseMode('assisted');
+  tap('Highlight target');
+  assert.equal(board().recommendationTarget, undefined);
+  assert.equal(advice(), 'Checkout: BULL');
+  chooseMethod('keypad');
+  assert.equal(advice(), 'Checkout: BULL');
+});
+
+test('Manual terminal states suppress advice and Undo restores the editable recommendation', () => {
+  for (const [score, input, action] of [[40, treble20, 'Confirm Bust'], [40, double20, 'Confirm Checkout']]) {
+    reset(score, ['a'], 1, 'manual');
+    chooseMethod('dartboard');
+    tap('Highlight target');
+    board().beginSelection()(input);
+    assert.equal(button(action).disabled, false);
+    assert.equal(advice(), undefined);
+    assert.equal(board().recommendationTarget, undefined);
+    tap('Undo');
+    assert.equal(advice(), 'Checkout: D20');
+  }
+  reset(170, ['a'], 1, 'manual');
+  tap('Miss');
+  tap('Miss');
+  tap('Miss');
+  assert.equal(button('Confirm Visit').disabled, false);
+  assert.equal(advice(), undefined);
+  tap('Undo');
+  assert.ok(advice()?.startsWith('Setup:'));
+});
+
+test('Manual early End Turn suppresses advice while saving or reconciling, then recalculates after rotation', async t => {
+  reset(170, ['a', 'b'], 1, 'manual');
+  tap('Miss');
+  await tick();
+  const write = storage.storage.setItem;
+  const read = storage.storage.getItem;
+  let failRead = false;
+  storage.storage.setItem = async (key, value) => {
+    await write(key, value);
+    failRead = true;
+    throw Error('ambiguous write');
+  };
+  storage.storage.getItem = async key => {
+    if (failRead) throw Error('temporary read error');
+    return read(key);
+  };
+  t.after(() => { storage.storage.setItem = write; storage.storage.getItem = read; });
+  assert.ok(advice()?.startsWith('Setup:'));
+  tap('End Turn');
+  assert.equal(advice(), undefined);
+  await tick();
+  assert.equal(button('Check Save').disabled, false);
+  assert.equal(advice(), undefined);
+  failRead = false;
+  tap('Check Save');
+  await tick();
+  assert.equal(turn().currentPlayerId, 'b');
+  assert.equal(advice(), 'Checkout: T20 → T20 → BULL');
+});
+
+test('rehydrating an unfinished visit restores its advice and starts with highlighting off', async () => {
+  reset(170, ['a'], 1, 'manual');
+  chooseMethod('dartboard');
+  tap('Highlight target');
+  tap('Miss');
+  const draft = turn();
+  await tick();
+  await store.persist.rehydrate();
+  assert.notEqual(turn(), draft);
+  hooks = [];
+  assert.deepEqual(cards().map(dart => dart.score), [0]);
+  assert.equal(advice(), 'Setup: Aim T20 → leave 110');
+  chooseMethod('dartboard');
+  assert.equal(board().recommendationTarget, undefined);
+});
+
+test('short Scoreboards share the advice slot with Manual confirmation status while keeping the actions available', () => {
+  reset(40, ['a', 'b'], 1, 'manual');
+  component('ScrollView').onLayout({ nativeEvent: { layout: { width: 375, height: 603 } } });
+  assert.equal(advice(), 'Checkout: D20');
+  button('Use Dartboard').onPress();
+  assert.equal(component('CompactModes').mode, 'direct');
+  component('CompactModes').onChange('precision');
+  assert.equal(board().mode, 'precision');
+  board().beginSelection()(double20);
+  assert.equal(advice(), undefined);
+  assert.equal(find(node => node.props.testID === 'x01-advice-status').children, 'Checkout pending');
+  assert.equal(button('Confirm Checkout').disabled, false);
+  assert.equal(button('Undo').disabled, false);
+});
+
+test('enlarged text uses the wrapped Scoreboard tools and keeps full advice', () => {
+  reset(170);
+  fontScale = 1.4;
+  component('ScrollView').onLayout({ nativeEvent: { layout: { width: 375, height: 603 } } });
+  assert.equal(find(node => node.props.testID === 'x01-compact-toolbar', false), undefined);
+  assert.equal(advice(), 'Checkout: T20 → T20 → BULL');
+  chooseMethod('dartboard');
+  assert.equal(board().mode, 'direct');
 });

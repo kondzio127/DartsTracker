@@ -1,6 +1,7 @@
 // See README.md for the Node 24, Expo Web and isolated Chrome setup.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const url = new URL(process.env.DARTS_AUDIT_URL || 'http://localhost:8081/');
 if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
@@ -595,9 +596,183 @@ async function fixtures(c, results) {
     };
 }
 
+async function recommendations(c, results, output) {
+    const board = '[data-testid="dartboard-target"]';
+    const toggle = '[aria-label="Highlight target"]';
+    const svgPart = name => `[data-testid="${name}"],[testid="${name}"]`;
+    const rectOf = part => c.box(part);
+    const overlay = svgPart('dartboard-recommendation');
+    const count = selector => c.ev(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
+    const recommendation = () => c.ev('document.querySelector("[data-testid=x01-recommendation]")?.getAttribute("aria-label")');
+    const advice = value => c.wait(async () => (await recommendation()) === value, `advice: ${value}`);
+    const checked = () => c.ev(`document.querySelector(${JSON.stringify(toggle)})?.getAttribute('aria-checked')`);
+    const useDartboard = async () => {
+        if (await count('[data-testid=x01-compact-input]')) await c.clickLabel('Use Dartboard');
+        else await c.choose('Dartboard');
+    };
+    const useMode = async mode => {
+        if (await count('[data-testid=x01-compact-mode]')) {
+            await c.click('[data-testid=x01-compact-mode]');
+            await c.box('[data-testid=x01-mode-menu]');
+            await c.clickLabel(mode);
+            await c.wait(async () => !(await count('[data-testid=x01-mode-menu]')), 'mode chooser closes');
+        } else {
+            await c.choose(mode);
+        }
+    };
+    const changed = async () => {
+        const was = await checked();
+        await c.clickLabel('Highlight target');
+        await c.wait(async () => (await checked()) !== was, 'highlight switch changes');
+    };
+    const part = name => c.wait(() => count(svgPart(name)), name);
+    const photo = async name => {
+        const image = await c.send('Page.captureScreenshot', { format: 'png' });
+        const file = path.join(path.dirname(output), `${path.basename(output, '.json')}-${name}.png`);
+        await fs.writeFile(file, Buffer.from(image.data, 'base64'), { flag: 'wx' });
+        return path.basename(file);
+    };
+    async function prepare(score, theme, manual = true) {
+        const date = '2026-01-01T12:00:00Z';
+        const player = { id: 'recommendations-player', name: 'Checkout audit', createdAt: date };
+        const match = { id: 'recommendations-match', status: 'IN_PROGRESS', mode: 'X01', createdAt: date,
+            startScore: score, bestOfLegs: 1, playerIds: [player.id], legs: [], legWinsByPlayer: { [player.id]: 0 },
+            visitCompletionPolicy: manual ? 'manual' : 'automatic' };
+        const leg = { startScore: score, playerOrder: [player.id], scoresByPlayer: { [player.id]: score },
+            currentPlayerId: player.id, visits: [], turnStartRemaining: score, turnDarts: [], turnStatus: 'IN_PROGRESS' };
+        const state = { players: [player], currentMatch: match, matches: [match], currentLegState: leg,
+            currentLegWins: { [player.id]: 0 }, currentLegId: 'recommendations-leg' };
+        await c.ev(`localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify({ version: 4, state }))});
+          localStorage.setItem('darts-tracker-theme-v1',${JSON.stringify(JSON.stringify({ version: 1, state: { themeId: theme } }))})`);
+        await c.send('Page.reload');
+        await c.box('[aria-label="Resume X01 Match"]');
+        await c.clickLabel('Resume X01 Match');
+        await c.box('[data-testid="x01-remaining"]');
+    }
+    async function point(x, y) {
+        const r = await rectOf(board);
+        return [r.x + r.width * (1 + x) / 2, r.y + r.height * (1 + y) / 2];
+    }
+    async function dimensions() {
+        return c.ev(`(() => {
+            const board = document.querySelector(${JSON.stringify(board)});
+            let scroll = board;
+            while (scroll && !['auto','scroll'].includes(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
+            const box = board.getBoundingClientRect(), viewport = scroll.getBoundingClientRect();
+            const controls = ['Miss', 'Undo', 'End Turn'].map(label => document.querySelector('[aria-label="' + label + '"]').getBoundingClientRect().bottom);
+            return { board: box.width, boardTop: box.top, viewport: viewport.height,
+                controlsScroll: Math.max(0, Math.ceil(Math.max(...controls) - viewport.bottom)),
+                maxScroll: scroll.scrollHeight - scroll.clientHeight };
+        })()`);
+    }
+    const themes = ['neonArena', 'clubhousePaper', 'precisionLab', 'tournamentBroadcast'];
+    results.layouts = [];
+    for (const [width, height] of [[320, 568], [375, 667], [393, 852], [440, 956]]) {
+        await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+        for (const theme of themes) {
+            await prepare(170, theme);
+            await advice('Checkout: T20 → T20 → BULL');
+            assert.equal(await count(overlay), 0);
+            await useDartboard();
+            await c.settled();
+            const before = await dimensions();
+            assert.equal(await checked(), 'false');
+            const wire = svgPart('dartboard-wire-layer');
+            const readWire = () => c.ev(`document.querySelector(${JSON.stringify(wire)})?.firstElementChild?.getAttribute('d')`);
+            const wireBefore = await readWire();
+            await changed();
+            await part('recommended-treble-20');
+            assert.equal(await readWire(), wireBefore);
+            const after = await dimensions();
+            assert.equal(after.board, before.board, 'toggle does not resize board');
+            assert.equal(after.boardTop, before.boardTop, 'toggle does not move board');
+            const layerStyle = await c.ev(`getComputedStyle(document.querySelector(${JSON.stringify(overlay)})).pointerEvents`);
+            assert.equal(layerStyle, 'none');
+            const direct = await photo(`${width}x${height}-${theme}-direct`);
+
+            await c.clickLabel('Miss');
+            await advice('Setup: Aim T20 → leave 110');
+            assert.equal(await c.ev('document.querySelector("[data-testid=x01-remaining]").textContent'), '170');
+            assert.equal((await dimensions()).board, before.board, 'advice category does not resize board');
+            await c.clickLabel('Undo');
+            await advice('Checkout: T20 → T20 → BULL');
+            await c.tap(await point(0, -0.46));
+            await c.savedWhen(s => s.currentLegState?.turnDarts.length === 1, 'direct records one dart through highlight');
+            await part('dartboard-marker-1');
+            await advice('Checkout: T20 → BULL');
+            const marker = await photo(`${width}x${height}-${theme}-marker`);
+            await useMode('Precision');
+            await c.settled();
+            const p = await point(0, -0.46);
+            await c.down(p);
+            await c.box('[data-testid="dartboard-precision-preview"]');
+            await c.wait(async () => (await count(overlay)) === 2, 'same highlight in the magnifier');
+            const lens = await rectOf('[data-testid="dartboard-magnifier"]');
+            for (const [x, y] of [[0.2, 0.2], [-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0, -0.46]]) {
+                const [px, py] = await point(x, y);
+                await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, buttons: 1, button: 'left' });
+                const moved = await rectOf('[data-testid="dartboard-magnifier"]');
+                assert.deepEqual([moved.x, moved.y], [lens.x, lens.y]);
+            }
+            const precision = await photo(`${width}x${height}-${theme}-precision`);
+            await c.settled();
+            await c.up(p);
+            await advice('Checkout: BULL');
+            await part('recommended-inner-bull');
+            await useMode('Assisted');
+            await c.settled();
+            await c.tap(await point(0, 0));
+            await c.box('[data-testid="dartboard-assisted-panel"]');
+            const assisted = await photo(`${width}x${height}-${theme}-assisted`);
+            await c.clickLabel('50, 50 points');
+            await c.box('[aria-label="Confirm Checkout"]');
+            assert.equal(await count(overlay), 0);
+            assert.equal(await recommendation(), undefined);
+            await c.savedWhen(s => s.currentLegState?.turnStatus === 'CHECKOUT', 'pending checkout persisted');
+            results.layouts.push({ width, height, theme, before, after, direct, marker, precision, assisted });
+        }
+    }
+
+    for (const [score, shape] of [[25, 'inner-single-5'], [40, 'double-20']]) {
+        await prepare(score, 'neonArena');
+        await useDartboard();
+        await changed();
+        await part(`recommended-${shape}`);
+        if (score === 25) await part('recommended-outer-single-5');
+    }
+    const parity = [];
+    for (const manual of [false, true]) {
+        for (const activated of [false, true]) {
+            await prepare(110, 'neonArena', manual);
+            await useDartboard();
+            await c.settled();
+            if (activated) await changed();
+            await c.tap(await point(0, -0.46));
+            await advice('Checkout: BULL');
+            await c.tap(await point(0, 0));
+            if (manual) await c.clickLabel('Confirm Checkout');
+            await c.hasText('Match Summary');
+            const saved = await c.savedWhen(s => !s.currentMatch, 'saved match');
+            const result = saved.matches[0];
+            const visit = result.legs[0].visits[0];
+            parity.push({
+                darts: visit.scores, segments: visit.segments, multipliers: visit.multipliers, credited: visit.totalScore,
+                winner: result.legs[0].winnerPlayerId, wins: result.legWinsByPlayer,
+                metrics: expectCounts(await bodyLines(c), prefixes),
+            });
+        }
+    }
+    for (const result of parity.slice(1)) assert.deepEqual(result, parity[0]);
+    assert.deepEqual(parity[0].darts, [60, 50]);
+    results.parity = parity;
+    console.log(`Recommendation audit: ${results.layouts.length} viewport/theme combinations and saved gameplay parity passed.`);
+}
+
 async function main() {
     const [, , portFile, output, mode = 'gameplay'] = process.argv;
-    if (!portFile || !output || !['gameplay', 'fixtures'].includes(mode)) throw Error('Pass a fresh Chrome CDP port file, report path and gameplay or fixtures.');
+    if (!portFile || !output || !['gameplay', 'fixtures', 'recommendations'].includes(mode)) {
+        throw Error('Pass a fresh Chrome CDP port file, report path and gameplay, fixtures or recommendations.');
+    }
     const results = { mode, matches: [], aggregate: [] };
     const c = await chrome(portFile);
     try {
@@ -608,7 +783,8 @@ async function main() {
     }
     try {
         if (mode === 'gameplay') await gameplay(c, results, output);
-        else await fixtures(c, results);
+        else if (mode === 'fixtures') await fixtures(c, results);
+        else await recommendations(c, results, output);
         assert.deepEqual(c.errors, []);
     } catch (error) {
         results.failure = { error: String(error.stack ?? error), body: await c.body(), saved: await c.saved() };

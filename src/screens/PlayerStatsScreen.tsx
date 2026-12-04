@@ -14,8 +14,9 @@ import {
     getPlayerStatsByWindow,
     PlayerAggregatedStats,
     StatsWindowKey,
-    DoubleTargetStat,
+    DoubleLandings,
 } from '../utils/stats';
+import { checkoutConversionHelp, coverageNote, formatConversion, formatRecordedDarts, formatStat, StatsNote } from '../components/VisitStatsMetrics';
 import { getFlagEmoji, getCountryName } from '../utils/flags';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'PlayerStats'>;
@@ -28,18 +29,26 @@ const WINDOW_LABELS: Record<StatsWindowKey, string> = {
     allTime: 'All',
 };
 
-function fmtAvg(value: number): string {
-    return value.toFixed(1);
-}
-
-function fmtPct(value: number): string {
-    return `${value.toFixed(1)}%`;
+function formatLegWinRate(pct: number | null, wins: number, legs: number): string {
+    return pct === null ? '—' : `${formatStat(pct, '%')} (${wins}/${legs})`;
 }
 
 function fmtDelta(a: number, b: number, suffix = ''): string {
     const diff = a - b;
     const sign = diff > 0 ? '+' : '';
     return `${sign}${diff.toFixed(1)}${suffix}`;
+}
+
+function comparisonValue(value: number | null, quality: 'complete' | 'partial' | 'unavailable', suffix = ''): string {
+    return formatStat(value, suffix) + (value !== null && quality === 'partial' ? '*' : '');
+}
+
+function coveredDelta(left: number | null, right: number | null, complete: boolean, suffix = ''): string {
+    return complete && left !== null && right !== null ? fmtDelta(left, right, suffix) : '—';
+}
+
+function recordedCount(count: number, coverage: { usable: number }): string {
+    return coverage.usable ? String(count) : '—';
 }
 
 function Pill(props: {
@@ -109,21 +118,24 @@ function SummaryCard({ stats }: { stats: PlayerAggregatedStats }) {
 
             <View style={styles.summaryGrid}>
                 <View style={styles.bigStatCard}>
-                    <Text style={styles.bigStatValue}>{fmtAvg(stats.averages.overall3Dart)}</Text>
+                    <Text style={styles.bigStatValue}>{formatStat(stats.average.value)}</Text>
                     <Text style={styles.bigStatLabel}>3-dart avg</Text>
+                    <StatsNote>{coverageNote(stats.average.coverage, 'visit')}</StatsNote>
                 </View>
 
                 <View style={styles.bigStatCard}>
-                    <Text style={styles.bigStatValue}>{fmtAvg(stats.averages.first9)}</Text>
+                    <Text style={styles.bigStatValue}>{formatStat(stats.first9.value)}</Text>
                     <Text style={styles.bigStatLabel}>First 9 avg</Text>
+                    <StatsNote>{coverageNote(stats.first9.coverage, 'leg')}</StatsNote>
                 </View>
             </View>
 
+            <MetricRow label="Recorded darts" value={formatRecordedDarts(stats.recordedDarts)} />
             <View style={styles.highlightRow}>
                 <HighlightChip label="Matches" value={stats.matchesPlayed} />
                 <HighlightChip label="Legs won" value={stats.legsWon} />
-                <HighlightChip label="180s" value={stats.highlights.count180s} />
-                <HighlightChip label="140+" value={stats.highlights.count140Plus} />
+                <HighlightChip label="180s" value={recordedCount(stats.scoringVisits.count180s, stats.scoringVisits.coverage)} />
+                <HighlightChip label="140+" value={recordedCount(stats.scoringVisits.count140Plus, stats.scoringVisits.coverage)} />
             </View>
         </ThemedCard>
     );
@@ -138,11 +150,11 @@ function WinRateCard({ stats }: { stats: PlayerAggregatedStats }) {
 
             <MetricRow
                 label="Started"
-                value={`${fmtPct(stats.legWinByStarting.startedPct)} (${stats.legWinByStarting.legsStartedWon}/${stats.legWinByStarting.legsStarted})`}
+                value={formatLegWinRate(stats.legWinByStarting.startedPct, stats.legWinByStarting.legsStartedWon, stats.legWinByStarting.legsStarted)}
             />
             <MetricRow
                 label="Didn’t start"
-                value={`${fmtPct(stats.legWinByStarting.notStartedPct)} (${stats.legWinByStarting.legsNotStartedWon}/${stats.legWinByStarting.legsNotStarted})`}
+                value={formatLegWinRate(stats.legWinByStarting.notStartedPct, stats.legWinByStarting.legsNotStartedWon, stats.legWinByStarting.legsNotStarted)}
             />
         </ThemedCard>
     );
@@ -153,46 +165,55 @@ function CheckoutCard({ stats }: { stats: PlayerAggregatedStats }) {
     const styles = useThemeMemo(() => createStyles(theme), [theme]);
     return (
         <ThemedCard style={styles.card}>
-            <SectionTitle>Checkouts</SectionTitle>
+            <SectionTitle>Checkout visits converted</SectionTitle>
+            <StatsNote>{checkoutConversionHelp}</StatsNote>
 
             <MetricRow
                 label="Overall"
-                value={`${fmtPct(stats.checkouts.overall.pct)} (${stats.checkouts.overall.hits}/${stats.checkouts.overall.attempts})`}
+                value={formatConversion(stats.checkouts.overall)}
             />
             <MetricRow
                 label="40–80"
-                value={`${fmtPct(stats.checkouts.from40to80.pct)} (${stats.checkouts.from40to80.hits}/${stats.checkouts.from40to80.attempts})`}
+                value={formatConversion(stats.checkouts.from40to80)}
             />
             <MetricRow
                 label="81–120"
-                value={`${fmtPct(stats.checkouts.from81to120.pct)} (${stats.checkouts.from81to120.hits}/${stats.checkouts.from81to120.attempts})`}
+                value={formatConversion(stats.checkouts.from81to120)}
             />
             <MetricRow
                 label="121–170"
-                value={`${fmtPct(stats.checkouts.from121to170.pct)} (${stats.checkouts.from121to170.hits}/${stats.checkouts.from121to170.attempts})`}
+                value={formatConversion(stats.checkouts.from121to170)}
             />
+            <StatsNote>{coverageNote(stats.checkouts.coverage, 'visit')}</StatsNote>
+            <MetricRow label="Recorded checkouts" value={stats.outcomes.coverage.usable ? String(stats.outcomes.checkouts) : '—'} />
+            <StatsNote>{coverageNote(stats.outcomes.coverage, 'visit')}</StatsNote>
         </ThemedCard>
     );
 }
 
-function DoublesCard({ rows }: { rows: DoubleTargetStat[] }) {
+function DoublesCard({ landings }: { landings: DoubleLandings }) {
     const theme = useAppTheme();
     const styles = useThemeMemo(() => createStyles(theme), [theme]);
     return (
         <ThemedCard style={styles.card}>
-            <SectionTitle>Doubles</SectionTitle>
+            <SectionTitle>Recorded double landings</SectionTitle>
 
-            {rows.length === 0 ? (
-                <Text style={styles.emptyText}>No recorded double data yet.</Text>
+            {landings.coverage.quality === 'unavailable' ? (
+                <Text style={styles.emptyText}>Landing data unavailable</Text>
             ) : (
                 <View style={{ gap: 10 }}>
-                    {rows.slice(0, 8).map((row) => (
+                    {landings.bySegment.map(({ segment, count }) => (
                         <MetricRow
-                            key={row.label}
-                            label={row.label}
-                            value={`${fmtPct(row.pct)} (${row.hits}/${row.attempts})`}
+                            key={segment}
+                            label={`D${segment}`}
+                            value={String(count)}
                         />
                     ))}
+                    {landings.bySegment.length === 0 && <StatsNote>0 observed numbered doubles</StatsNote>}
+                    <MetricRow label="Inner bull" value={String(landings.innerBull)} />
+                    {landings.coverage.quality === 'partial' && (
+                        <StatsNote>{`Incomplete landing data in ${landings.coverage.excluded + landings.incompleteVisits} of ${landings.coverage.usable + landings.coverage.excluded} visits.`}</StatsNote>
+                    )}
                 </View>
             )}
         </ThemedCard>
@@ -202,23 +223,26 @@ function DoublesCard({ rows }: { rows: DoubleTargetStat[] }) {
 function HighlightsCard({ stats }: { stats: PlayerAggregatedStats }) {
     const theme = useAppTheme();
     const styles = useThemeMemo(() => createStyles(theme), [theme]);
-    const bestLeg = stats.highlights.bestLeg;
+    const bestLeg = stats.bestLeg;
 
     return (
         <ThemedCard style={styles.card}>
             <SectionTitle>Highlights</SectionTitle>
 
             <MetricRow
-                label="Best leg"
+                label="Fastest recorded win"
                 value={
                     bestLeg
-                        ? `${bestLeg.dartsThrown} darts • ${fmtAvg(bestLeg.avg3Dart)} avg`
+                        ? `${bestLeg.startScore} start · ${bestLeg.dartsThrown} darts · ${formatStat(bestLeg.avg3Dart)} avg`
                         : '—'
                 }
             />
-            <MetricRow label="100+" value={`${stats.highlights.count100Plus}`} />
-            <MetricRow label="140+" value={`${stats.highlights.count140Plus}`} />
-            <MetricRow label="180s" value={`${stats.highlights.count180s}`} />
+            <StatsNote>Fewest darts in a win in this period, across all starting scores.</StatsNote>
+            <StatsNote>{coverageNote(stats.bestLegCoverage, 'leg')}</StatsNote>
+            <MetricRow label="100+" value={recordedCount(stats.scoringVisits.count100Plus, stats.scoringVisits.coverage)} />
+            <MetricRow label="140+" value={recordedCount(stats.scoringVisits.count140Plus, stats.scoringVisits.coverage)} />
+            <MetricRow label="180s" value={recordedCount(stats.scoringVisits.count180s, stats.scoringVisits.coverage)} />
+            <StatsNote>{coverageNote(stats.scoringVisits.coverage, 'visit')}</StatsNote>
         </ThemedCard>
     );
 }
@@ -232,6 +256,17 @@ function CompareCard(props: {
     const theme = useAppTheme();
     const styles = useThemeMemo(() => createStyles(theme), [theme]);
     const { leftLabel, rightLabel, left, right } = props;
+    const coveredMetrics = [
+        { label: '3-dart avg', a: left.average.value, b: right.average.value, left: left.average.coverage, right: right.average.coverage, suffix: '' },
+        { label: 'First 9 avg', a: left.first9.value, b: right.first9.value, left: left.first9.coverage, right: right.first9.coverage, suffix: '' },
+        { label: 'Checkout visits converted', a: left.checkouts.overall.pct, b: right.checkouts.overall.pct,
+            left: left.checkouts.coverage, right: right.checkouts.coverage, suffix: '%' },
+    ];
+    const leftScores = left.scoringVisits;
+    const rightScores = right.scoringVisits;
+    const scoresComplete = leftScores.coverage.quality === 'complete' && rightScores.coverage.quality === 'complete';
+    const partial = coveredMetrics.some(metric => metric.left.quality === 'partial' || metric.right.quality === 'partial')
+        || leftScores.coverage.quality === 'partial' || rightScores.coverage.quality === 'partial';
 
     return (
         <ThemedCard style={styles.card}>
@@ -249,48 +284,41 @@ function CompareCard(props: {
                     <Text style={[styles.compareCol, styles.compareHeaderText]}>Δ</Text>
                 </View>
 
-                <View style={styles.compareRow}>
-                    <Text style={styles.compareMetric}>3-dart avg</Text>
-                    <Text style={styles.compareCol}>{fmtAvg(left.averages.overall3Dart)}</Text>
-                    <Text style={styles.compareCol}>{fmtAvg(right.averages.overall3Dart)}</Text>
-                    <Text style={styles.compareCol}>{fmtDelta(left.averages.overall3Dart, right.averages.overall3Dart)}</Text>
-                </View>
-
-                <View style={styles.compareRow}>
-                    <Text style={styles.compareMetric}>First 9</Text>
-                    <Text style={styles.compareCol}>{fmtAvg(left.averages.first9)}</Text>
-                    <Text style={styles.compareCol}>{fmtAvg(right.averages.first9)}</Text>
-                    <Text style={styles.compareCol}>{fmtDelta(left.averages.first9, right.averages.first9)}</Text>
-                </View>
-
-                <View style={styles.compareRow}>
-                    <Text style={styles.compareMetric}>Checkout %</Text>
-                    <Text style={styles.compareCol}>{fmtPct(left.checkouts.overall.pct)}</Text>
-                    <Text style={styles.compareCol}>{fmtPct(right.checkouts.overall.pct)}</Text>
-                    <Text style={styles.compareCol}>{fmtDelta(left.checkouts.overall.pct, right.checkouts.overall.pct, '%')}</Text>
-                </View>
+                {coveredMetrics.map(metric => (
+                    <View style={styles.compareRow} key={metric.label}>
+                        <Text style={styles.compareMetric}>{metric.label}</Text>
+                        <Text style={styles.compareCol}>{comparisonValue(metric.a, metric.left.quality, metric.suffix)}</Text>
+                        <Text style={styles.compareCol}>{comparisonValue(metric.b, metric.right.quality, metric.suffix)}</Text>
+                        <Text style={styles.compareCol}>
+                            {coveredDelta(metric.a, metric.b, metric.left.quality === 'complete' && metric.right.quality === 'complete', metric.suffix)}
+                        </Text>
+                    </View>
+                ))}
 
                 <View style={styles.compareRow}>
                     <Text style={styles.compareMetric}>Started win %</Text>
-                    <Text style={styles.compareCol}>{fmtPct(left.legWinByStarting.startedPct)}</Text>
-                    <Text style={styles.compareCol}>{fmtPct(right.legWinByStarting.startedPct)}</Text>
-                    <Text style={styles.compareCol}>{fmtDelta(left.legWinByStarting.startedPct, right.legWinByStarting.startedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{formatStat(left.legWinByStarting.startedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{formatStat(right.legWinByStarting.startedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{coveredDelta(left.legWinByStarting.startedPct, right.legWinByStarting.startedPct, true, '%')}</Text>
                 </View>
 
                 <View style={styles.compareRow}>
                     <Text style={styles.compareMetric}>Not-started win %</Text>
-                    <Text style={styles.compareCol}>{fmtPct(left.legWinByStarting.notStartedPct)}</Text>
-                    <Text style={styles.compareCol}>{fmtPct(right.legWinByStarting.notStartedPct)}</Text>
-                    <Text style={styles.compareCol}>{fmtDelta(left.legWinByStarting.notStartedPct, right.legWinByStarting.notStartedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{formatStat(left.legWinByStarting.notStartedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{formatStat(right.legWinByStarting.notStartedPct, '%')}</Text>
+                    <Text style={styles.compareCol}>{coveredDelta(left.legWinByStarting.notStartedPct, right.legWinByStarting.notStartedPct, true, '%')}</Text>
                 </View>
 
                 <View style={styles.compareRow}>
                     <Text style={styles.compareMetric}>180s</Text>
-                    <Text style={styles.compareCol}>{left.highlights.count180s}</Text>
-                    <Text style={styles.compareCol}>{right.highlights.count180s}</Text>
-                    <Text style={styles.compareCol}>{left.highlights.count180s - right.highlights.count180s}</Text>
+                    <Text style={styles.compareCol}>{recordedCount(leftScores.count180s, leftScores.coverage)}{leftScores.coverage.quality === 'partial' ? '*' : ''}</Text>
+                    <Text style={styles.compareCol}>{recordedCount(rightScores.count180s, rightScores.coverage)}{rightScores.coverage.quality === 'partial' ? '*' : ''}</Text>
+                    <Text style={styles.compareCol}>{scoresComplete ? leftScores.count180s - rightScores.count180s : '—'}</Text>
                 </View>
             </View>
+            {partial && (
+                <StatsNote>* Partial coverage. Differences require complete data for both periods.</StatsNote>
+            )}
         </ThemedCard>
     );
 }
@@ -397,7 +425,7 @@ export default function PlayerStatsScreen({ route, navigation }: Props) {
             <SummaryCard stats={primaryStats} />
             <WinRateCard stats={primaryStats} />
             <CheckoutCard stats={primaryStats} />
-            <DoublesCard rows={primaryStats.doubles.byTarget} />
+            <DoublesCard landings={primaryStats.doubles} />
             <HighlightsCard stats={primaryStats} />
 
             {compareMode && (

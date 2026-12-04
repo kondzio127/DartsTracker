@@ -477,6 +477,13 @@ function findBestCheckoutRoute(remaining: number, dartsLeft: number): { route: A
     return { route: best.route, dartsNeeded: best.dartsNeeded };
 }
 
+/** Reachability uses the same legal routes as checkout advice, without using its setup suggestions. */
+export function isCheckoutReachable(remaining: number, dartsLeft = 3): boolean {
+    return Number.isInteger(remaining) && Number.isInteger(dartsLeft)
+        && dartsLeft >= 1 && dartsLeft <= 3
+        && findBestCheckoutRoute(remaining, dartsLeft) !== null;
+}
+
 function findSetupSuggestion(remaining: number): { aim: AdviceTarget; leaves: number; nextOut?: string[] } | null {
     if (remaining <= 1) return null;
 

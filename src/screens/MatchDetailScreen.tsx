@@ -7,7 +7,8 @@ import { Pressable } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
-import { getMatchWinnerId, getPlayerMatchAverage, getPlayerCheckoutRate } from '../utils/stats';
+import { getMatchWinnerId, getPlayerMatchStats } from '../utils/stats';
+import VisitStatsMetrics, { checkoutConversionHelp, StatsNote } from '../components/VisitStatsMetrics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'MatchDetail'>;
 
@@ -36,34 +37,31 @@ export default function MatchDetailScreen({ route, navigation }: Props) {
 
     return (
         <View style={{ flex: 1, padding: 16, gap: 12 }}>
-            <Text style={{ fontSize: 20, fontWeight: '600' }}>Match Detail</Text>
-
-            <Text>Date: {new Date(match.createdAt).toLocaleString()}</Text>
-            <Text>Status: {match.status.replace('_', ' ')}</Text>
-            <Text>Mode: {match.mode}</Text>
-            <Text>Start score: {match.startScore}</Text>
-            <Text>Best of legs: {match.bestOfLegs ?? 1}</Text>
-            <Text>Winner: {winner}</Text>
-
-            <Text style={{ marginTop: 10, fontWeight: '700' }}>Player stats</Text>
-            {match.playerIds.map(pid => {
-                const avg = getPlayerMatchAverage(match, pid).toFixed(1);
-                const co = getPlayerCheckoutRate(match, pid);
-                return (
-                    <ThemedCard key={pid} style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 4 }}>
-                        <Text style={{ fontWeight: '700' }}>{playerName(pid)}</Text>
-                        <Text>Avg (per visit): {avg}</Text>
-                        <Text>Checkout: {co.successes}/{co.opportunities} ({co.pct.toFixed(1)}%)</Text>
-                        <Text>Legs won: {match.legWinsByPlayer?.[pid] ?? 0}</Text>
-                    </ThemedCard>
-                );
-            })}
-
-            <Text style={{ marginTop: 10, fontWeight: '700' }}>Legs</Text>
             <FlatList
                 data={match.legs}
                 keyExtractor={(l) => l.id}
                 ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+                ListHeaderComponent={(
+                    <View style={{ gap: 10, marginBottom: 10 }}>
+                        <Text style={{ fontSize: 20, fontWeight: '600' }}>Match Detail</Text>
+                        <Text>Date: {new Date(match.createdAt).toLocaleString()}</Text>
+                        <Text>Status: {match.status.replace('_', ' ')}</Text>
+                        <Text>Mode: {match.mode}</Text>
+                        <Text>Start score: {match.startScore}</Text>
+                        <Text>Best of legs: {match.bestOfLegs ?? 1}</Text>
+                        <Text>Winner: {winner}</Text>
+                        <Text style={{ marginTop: 10, fontWeight: '700' }}>Player stats</Text>
+                        <StatsNote>{checkoutConversionHelp}</StatsNote>
+                        {match.playerIds.map(pid => (
+                            <ThemedCard key={pid} style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 4 }}>
+                                <Text style={{ fontWeight: '700' }}>{playerName(pid)}</Text>
+                                <VisitStatsMetrics stats={getPlayerMatchStats(match, pid)} />
+                                <Text>Legs won: {match.legWinsByPlayer?.[pid] ?? 0}</Text>
+                            </ThemedCard>
+                        ))}
+                        <Text style={{ marginTop: 10, fontWeight: '700' }}>Legs</Text>
+                    </View>
+                )}
                 renderItem={({ item }) => (
                     <Pressable
                         onPress={() => navigation.navigate('LegDetail', { matchId: match.id, legId: item.id })}

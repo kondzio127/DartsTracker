@@ -6,27 +6,10 @@ import { View, FlatList } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
-import { Visit } from '../types/domain';
+import { getPlayerLegStats, getVisitDetails } from '../utils/stats';
+import VisitStatsMetrics from '../components/VisitStatsMetrics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'LegDetail'>;
-
-function computeLegPlayerStats(visits: Visit[], playerId: string) {
-    const pv = visits.filter(v => v.playerId === playerId);
-
-    const totalScored = pv.reduce((s, v) => s + v.totalScore, 0);
-    const dartsThrown = pv.reduce((s, v) => s + (v.scores?.length ?? 0), 0);
-
-    const avg3Dart = dartsThrown === 0 ? 0 : (totalScored / dartsThrown) * 3;
-
-    const busts = pv.filter(v => v.isBust).length;
-    const checkouts = pv.filter(v => v.isCheckout).length;
-
-    const c180 = pv.filter(v => v.totalScore === 180).length;
-    const c140 = pv.filter(v => v.totalScore >= 140 && v.totalScore < 180).length;
-    const c100 = pv.filter(v => v.totalScore >= 100 && v.totalScore < 140).length;
-
-    return { visits: pv.length, dartsThrown, totalScored, avg3Dart, busts, checkouts, c180, c140, c100 };
-}
 
 export default function LegDetailScreen({ route }: Props) {
     const theme = useAppTheme();
@@ -45,7 +28,7 @@ export default function LegDetailScreen({ route }: Props) {
         return match.playerIds.map(pid => ({
             playerId: pid,
             name: playerName(pid),
-            stats: computeLegPlayerStats(leg.visits, pid),
+            stats: getPlayerLegStats(leg, pid),
         }));
     }, [match, leg, players]);
 
@@ -59,47 +42,45 @@ export default function LegDetailScreen({ route }: Props) {
 
     return (
         <View style={{ flex: 1, padding: 16, gap: 12 }}>
-            <Text style={{ fontSize: 20, fontWeight: '600' }}>Leg {leg.sequence}</Text>
-
-            <Text>Match start score: {match.startScore}</Text>
-            <Text>Started: {playerName(leg.startingPlayerId)}</Text>
-            <Text>Winner: {leg.winnerPlayerId ? playerName(leg.winnerPlayerId) : '—'}</Text>
-
-            <Text style={{ marginTop: 8, fontWeight: '700' }}>Per-player (this leg)</Text>
-            {playerSummaries.map(s => (
-                <ThemedCard key={s.playerId} style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 2 }}>
-                    <Text style={{ fontWeight: '700' }}>{s.name}</Text>
-                    <Text>Avg: {s.stats.avg3Dart.toFixed(1)} | Visits: {s.stats.visits}</Text>
-                    <Text>Busts: {s.stats.busts} | Checkouts: {s.stats.checkouts}</Text>
-                    <Text>180: {s.stats.c180} | 140+: {s.stats.c140} | 100+: {s.stats.c100}</Text>
-                </ThemedCard>
-            ))}
-
-            <Text style={{ marginTop: 8, fontWeight: '700' }}>Timeline</Text>
             <FlatList
                 data={leg.visits}
                 keyExtractor={(v) => v.id}
                 ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
-                renderItem={({ item, index }) => (
-                    <ThemedCard style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 2 }}>
-                        <Text style={{ fontWeight: '700' }}>
-                            #{index + 1} — {playerName(item.playerId)}
-                        </Text>
-
-                        <Text>
-                            Score: {item.totalScore}
-                            {item.isBust ? '  (BUST)' : ''}
-                            {item.isCheckout ? '  (CHECKOUT)' : ''}
-                        </Text>
-
-                        <Text>Remaining after: {item.remainingAfter}</Text>
-
-                        {/* Optional: show dart breakdown */}
-                        <Text style={{ color: theme.muted }}>
-                            Darts: {item.scores?.join(', ') ?? '—'}
-                        </Text>
-                    </ThemedCard>
+                ListHeaderComponent={(
+                    <View style={{ gap: 10, marginBottom: 10 }}>
+                        <Text style={{ fontSize: 20, fontWeight: '600' }}>Leg {leg.sequence}</Text>
+                        <Text>Match start score: {match.startScore}</Text>
+                        <Text>Started: {playerName(leg.startingPlayerId)}</Text>
+                        <Text>Winner: {leg.winnerPlayerId ? playerName(leg.winnerPlayerId) : '—'}</Text>
+                        <Text style={{ marginTop: 8, fontWeight: '700' }}>Per-player (this leg)</Text>
+                        {playerSummaries.map(({ playerId, name, stats }) => (
+                            <ThemedCard key={playerId} style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 2 }}>
+                                <Text style={{ fontWeight: '700' }}>{name}</Text>
+                                <VisitStatsMetrics stats={stats} includeConversion={false} />
+                                <Text>Visits: {stats.visits} | Recorded busts: {stats.outcomes.coverage.usable ? stats.outcomes.busts : '—'}</Text>
+                                <Text>180s: {stats.scoringVisits.coverage.usable ? stats.scoringVisits.count180s : '—'} | 140–179: {stats.scoringVisits.coverage.usable
+                                    ? stats.scoringVisits.count140Plus - stats.scoringVisits.count180s : '—'} | 100–139: {stats.scoringVisits.coverage.usable
+                                    ? stats.scoringVisits.count100Plus - stats.scoringVisits.count140Plus : '—'}</Text>
+                            </ThemedCard>
+                        ))}
+                        <Text style={{ marginTop: 8, fontWeight: '700' }}>Timeline</Text>
+                    </View>
                 )}
+                renderItem={({ item, index }) => {
+                    const visit = getVisitDetails(item);
+                    return (
+                        <ThemedCard style={{ borderColor: theme.border, borderWidth: 1, borderRadius: 10, padding: 10, gap: 2 }}>
+                            <Text style={{ fontWeight: '700' }}>#{index + 1} — {playerName(item.playerId)}</Text>
+                            <Text>
+                                Score: {visit.credited ?? '—'}
+                                {visit.outcome === 'bust' ? '  (BUST)' : ''}
+                                {visit.outcome === 'checkout' ? '  (CHECKOUT)' : ''}
+                            </Text>
+                            <Text>Remaining after: {visit.remainingAfter ?? '—'}</Text>
+                            <Text style={{ color: theme.muted }}>Darts: {visit.scores?.join(', ') ?? '—'}</Text>
+                        </ThemedCard>
+                    );
+                }}
             />
         </View>
     );

@@ -1,11 +1,13 @@
 import Text from '../theme/ThemedText';
 // src/screens/MatchSummaryScreen.tsx
 import React, { useCallback, useLayoutEffect } from 'react';
-import { View, ScrollView, Pressable } from 'react-native';
+import { View, ScrollView } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
 import AppButton from "../components/AppButton";
+import { getPlayerMatchStats } from '../utils/stats';
+import VisitStatsMetrics, { checkoutConversionHelp, StatsNote } from '../components/VisitStatsMetrics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'MatchSummary'>;
 
@@ -80,11 +82,13 @@ export default function MatchSummaryScreen({ route, navigation }: Props) {
             <Text>Number of players: {match.playerIds.length}</Text>
 
             <View style={{ marginTop: 12 }}>
-                <Text style={{ fontWeight: '600' }}>Players & leg wins:</Text>
+                <Text style={{ fontWeight: '600' }}>Players & leg wins</Text>
+                <StatsNote>{checkoutConversionHelp}</StatsNote>
                 {match.playerIds.map(pid => (
-                    <Text key={pid}>
-                        - {getPlayerName(pid)} – legs won: {legWins[pid] ?? 0}
-                    </Text>
+                    <View key={pid} style={{ marginTop: 8 }}>
+                        <Text style={{ fontWeight: '600' }}>{getPlayerName(pid)} · Legs won: {legWins[pid] ?? 0}</Text>
+                        <VisitStatsMetrics stats={getPlayerMatchStats(match, pid)} />
+                    </View>
                 ))}
             </View>
 

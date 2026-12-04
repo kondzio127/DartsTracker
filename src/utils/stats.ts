@@ -1,442 +1,394 @@
-// src/utils/stats.ts
+import { computeDartScore, isCheckoutReachable } from '../engine/x01';
+import type { DartMultiplier, Leg, Match, Player, Visit } from '../types/domain';
 
-import { Match, Player, Visit } from '../types/domain';
+export type StatsWindowKey = 'lastSession' | 'last7d' | 'last30d' | 'allTime';
+
+export interface StatsCoverage {
+    quality: 'complete' | 'partial' | 'unavailable';
+    usable: number;
+    excluded: number;
+}
+
+export interface AverageStat {
+    value: number | null;
+    darts: number;
+    coverage: StatsCoverage;
+}
+
+interface Conversion {
+    successes: number;
+    opportunities: number;
+    pct: number | null;
+}
+
+interface CheckoutStats {
+    overall: Conversion;
+    from40to80: Conversion;
+    from81to120: Conversion;
+    from121to170: Conversion;
+    coverage: StatsCoverage;
+}
+
+export interface DoubleLandings {
+    bySegment: { segment: number; count: number }[];
+    innerBull: number | null;
+    coverage: StatsCoverage;
+    incompleteVisits: number;
+}
+
+export interface VisitStats {
+    visits: number;
+    average: AverageStat;
+    recordedDarts: { count: number | null; coverage: StatsCoverage };
+    checkouts: CheckoutStats;
+    outcomes: { checkouts: number; busts: number; coverage: StatsCoverage };
+    scoringVisits: { count100Plus: number; count140Plus: number; count180s: number; coverage: StatsCoverage };
+}
+
+export interface BestLegStat {
+    legId: string;
+    matchId: string;
+    startScore: number;
+    dartsThrown: number;
+    avg3Dart: number;
+}
+
+export interface PlayerAggregatedStats extends VisitStats {
+    playerId: string;
+    playerName?: string;
+    matchesPlayed: number;
+    legsPlayed: number;
+    legsWon: number;
+    first9: AverageStat;
+    legWinByStarting: {
+        legsStarted: number;
+        legsStartedWon: number;
+        startedPct: number | null;
+        legsNotStarted: number;
+        legsNotStartedWon: number;
+        notStartedPct: number | null;
+    };
+    doubles: DoubleLandings;
+    bestLeg?: BestLegStat;
+    bestLegCoverage: StatsCoverage;
+}
+
+type Outcome = 'score' | 'bust' | 'checkout';
+type Sample = { points: number; darts: number };
+type StoredLanding = { segment: number; multiplier: DartMultiplier };
+type InterpretedVisit = {
+    rawScores: unknown;
+    scores: number[] | null;
+    credited: number | null;
+    outcome: Outcome | null;
+    start: number | null;
+    sample: Sample | null;
+    landings: (StoredLanding | null)[];
+};
+
+const legalScores = new Set([0, 25, 50]);
+for (let segment = 1; segment <= 20; segment++) {
+    legalScores.add(segment);
+    legalScores.add(segment * 2);
+    legalScores.add(segment * 3);
+}
+
+const sum = (values: number[]) => values.reduce((total, score) => total + score, 0);
+const isRemaining = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+export function getRecordedScores(value: unknown): number[] | null {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 3) return null;
+    const scores = [...value];
+    return scores.every(score => legalScores.has(score)) ? scores : null;
+}
+
+function readCredited(visit: Visit): number | null {
+    const total = visit.totalScore;
+    if (!isRemaining(total) || total > 180 || (visit.isBust === true && total !== 0)) return null;
+    return total;
+}
+
+function readOutcome(visit: Visit, credited: number | null): Outcome | null {
+    const { isBust, isCheckout, remainingAfter } = visit;
+    if ((isBust != null && typeof isBust !== 'boolean') || (isCheckout != null && typeof isCheckout !== 'boolean')
+        || (isBust === true && isCheckout === true)) return null;
+    if (isCheckout === true) {
+        if ((remainingAfter != null && remainingAfter !== 0)
+            || (visit.totalScore != null && (credited === null || credited === 0))) return null;
+        return 'checkout';
+    }
+    if (isBust === true) {
+        if ((remainingAfter != null && (!isRemaining(remainingAfter) || remainingAfter < 2))
+            || (visit.totalScore != null && credited !== 0)) return null;
+        return 'bust';
+    }
+    if (isBust === false && isCheckout === false
+        && (remainingAfter == null || (isRemaining(remainingAfter) && remainingAfter >= 2))) return 'score';
+    return null;
+}
+
+function readStart(visit: Visit, outcome: Outcome | null, credited: number | null): number | null {
+    const { remainingBefore, remainingAfter } = visit;
+    if (!outcome || (remainingAfter != null && !isRemaining(remainingAfter))) return null;
+    const fromFinish = outcome === 'checkout' ? 0 : remainingAfter;
+    const derived = isRemaining(fromFinish) && credited !== null ? fromFinish + credited : null;
+    const start = remainingBefore ?? derived;
+    if (!isRemaining(start) || start < 2 || (derived !== null && start !== derived)) return null;
+    if (outcome === 'bust' && isRemaining(remainingAfter) && start !== remainingAfter) return null;
+    if (outcome === 'score' && isRemaining(remainingAfter) && remainingAfter > start) return null;
+    return start;
+}
+
+function readLandings(visit: Visit, scores: number[]): (StoredLanding | null)[] {
+    const { segments, multipliers } = visit;
+    if (!Array.isArray(segments) || !Array.isArray(multipliers)
+        || segments.length !== scores.length || multipliers.length !== scores.length) return [];
+    return scores.map((score, index) => {
+        const segment = segments[index];
+        const multiplier = multipliers[index];
+        if (multiplier !== 1 && multiplier !== 2 && multiplier !== 3) return null;
+        if (segment === 0 && multiplier === 1 && score === 0) return { segment, multiplier };
+        const numbered = Number.isInteger(segment) && segment >= 1 && segment <= 20;
+        if (!numbered && !(segment === 25 && multiplier !== 3)) return null;
+        return computeDartScore(segment, multiplier) === score ? { segment, multiplier } : null;
+    });
+}
+
+function interpretVisit(visit: Visit): InterpretedVisit {
+    const scores = getRecordedScores(visit.scores);
+    const storedCredit = readCredited(visit);
+    const reportedOutcome = readOutcome(visit, storedCredit);
+    const landings = scores ? readLandings(visit, scores) : [];
+    const finish = landings[landings.length - 1];
+    // Test whether the last score could legally finish. Only stored, verified
+    // landings can identify which ring was actually hit.
+    const finalScore = scores?.[scores.length - 1];
+    const impossibleFinish = reportedOutcome === 'checkout' && (
+        (finish && finish.multiplier !== 2) || (finalScore !== undefined && !isCheckoutReachable(finalScore, 1))
+    );
+    const outcome = impossibleFinish ? null : reportedOutcome;
+    const credited = outcome === 'bust' && visit.totalScore == null ? 0 : storedCredit;
+    const conflictingScores = scores && credited !== null && outcome !== 'bust' && sum(scores) !== credited;
+    const start = conflictingScores ? null : readStart(visit, outcome, credited);
+    const sample = scores && credited !== null && !conflictingScores && (visit.isBust !== true || outcome === 'bust')
+        ? { points: credited, darts: scores.length } : null;
+    return { rawScores: visit.scores, scores, credited, outcome, start, sample, landings };
+}
+
+export function getVisitDetails(visit: Visit) {
+    const { scores, credited, outcome } = interpretVisit(visit);
+    return { scores, credited, outcome, remainingAfter: isRemaining(visit.remainingAfter) ? visit.remainingAfter : null };
+}
+
+function coverage(usable: number, total: number, incomplete = 0): StatsCoverage {
+    const excluded = total - usable;
+    return { quality: !usable ? 'unavailable' : excluded || incomplete ? 'partial' : 'complete', usable, excluded };
+}
+
+function average(samples: Sample[], total: number): AverageStat {
+    const darts = samples.reduce((count, sample) => count + sample.darts, 0);
+    const points = samples.reduce((count, sample) => count + sample.points, 0);
+    return { value: darts ? points * 3 / darts : null, darts, coverage: coverage(samples.length, total) };
+}
+
+const reachableStarts = new Map<number, boolean>();
+function hasFinish(start: number): boolean {
+    if (start > 170) return false;
+    const cached = reachableStarts.get(start);
+    if (cached !== undefined) return cached;
+    const reachable = isCheckoutReachable(start);
+    reachableStarts.set(start, reachable);
+    return reachable;
+}
+
+function checkoutStats(visits: InterpretedVisit[]): CheckoutStats {
+    const opportunities: { start: number; checkout: boolean }[] = [];
+    let usable = 0;
+    for (const visit of visits) {
+        if (visit.start === null || visit.outcome === null) continue;
+        const reachable = hasFinish(visit.start);
+        if (!reachable && visit.outcome === 'checkout') continue;
+        usable++;
+        if (reachable) opportunities.push({ start: visit.start, checkout: visit.outcome === 'checkout' });
+    }
+    const conversion = (min: number, max: number): Conversion => {
+        const eligible = opportunities.filter(item => item.start >= min && item.start <= max);
+        const successes = eligible.filter(item => item.checkout).length;
+        return { successes, opportunities: eligible.length, pct: eligible.length ? successes * 100 / eligible.length : null };
+    };
+    return {
+        overall: conversion(2, 170), from40to80: conversion(40, 80),
+        from81to120: conversion(81, 120), from121to170: conversion(121, 170),
+        coverage: coverage(usable, visits.length),
+    };
+}
+
+function summarizeVisits(visits: InterpretedVisit[]): VisitStats {
+    const knownCounts = visits.flatMap(visit => visit.scores ? [visit.scores.length] : []);
+    const outcomes = visits.flatMap(visit => visit.outcome ? [visit.outcome] : []);
+    const points = visits.flatMap(visit => visit.credited === null ? [] : [visit.credited]);
+    return {
+        visits: visits.length,
+        average: average(visits.flatMap(visit => visit.sample ? [visit.sample] : []), visits.length),
+        recordedDarts: { count: knownCounts.length ? sum(knownCounts) : null, coverage: coverage(knownCounts.length, visits.length) },
+        checkouts: checkoutStats(visits),
+        outcomes: {
+            checkouts: outcomes.filter(item => item === 'checkout').length,
+            busts: outcomes.filter(item => item === 'bust').length,
+            coverage: coverage(outcomes.length, visits.length),
+        },
+        scoringVisits: {
+            count100Plus: points.filter(score => score >= 100).length,
+            count140Plus: points.filter(score => score >= 140).length,
+            count180s: points.filter(score => score === 180).length,
+            coverage: coverage(points.length, visits.length),
+        },
+    };
+}
+
+function playerVisits(leg: Leg, playerId: string): InterpretedVisit[] {
+    return leg.visits.filter(visit => visit.playerId === playerId).map(interpretVisit);
+}
+
+export function getPlayerLegStats(leg: Leg, playerId: string): VisitStats {
+    return summarizeVisits(playerVisits(leg, playerId));
+}
+
+export function getPlayerMatchStats(match: Match, playerId: string): VisitStats {
+    return summarizeVisits(match.legs.flatMap(leg => playerVisits(leg, playerId)));
+}
+
+function doubleLandings(visits: InterpretedVisit[]): DoubleLandings {
+    let usable = 0;
+    let incompleteVisits = 0;
+    const counts = new Map<number, number>();
+    for (const visit of visits) {
+        const observed = visit.landings.flatMap(landing => landing ? [landing] : []);
+        if (observed.length === 0) continue;
+        usable++;
+        if (observed.length < visit.landings.length) incompleteVisits++;
+        for (const landing of observed) {
+            if (landing.multiplier === 2) counts.set(landing.segment, (counts.get(landing.segment) ?? 0) + 1);
+        }
+    }
+    return {
+        bySegment: Array.from(counts, ([segment, count]) => ({ segment, count }))
+            .filter(item => item.segment !== 25).sort((a, b) => b.count - a.count || a.segment - b.segment),
+        innerBull: usable ? counts.get(25) ?? 0 : null,
+        coverage: coverage(usable, visits.length, incompleteVisits),
+        incompleteVisits,
+    };
+}
+
+function firstNine(visits: InterpretedVisit[]): Sample | null {
+    let darts = 0;
+    let points = 0;
+    for (const visit of visits) {
+        const sample = firstNineVisitSample(visit, 9 - darts);
+        if (!sample) return null;
+        points += sample.points;
+        darts += sample.darts;
+        if (darts === 9) break;
+    }
+    return { darts, points };
+}
+
+function firstNineVisitSample(visit: InterpretedVisit, remaining: number): Sample | null {
+    if (visit.scores && visit.sample) {
+        if (visit.scores.length <= remaining) return visit.sample;
+        return { darts: remaining, points: visit.outcome === 'bust' ? 0 : sum(visit.scores.slice(0, remaining)) };
+    }
+    // A missing observation beyond the cutoff does not erase a reliable prefix.
+    const raw = visit.rawScores;
+    if (!Array.isArray(raw) || raw.length <= remaining || raw.length > 3 || visit.credited === null || !visit.outcome) return null;
+    const scores = [...raw];
+    if (!scores.slice(remaining).some(score => score == null)) return null;
+    const prefix = getRecordedScores(scores.slice(0, remaining));
+    const observed = getRecordedScores(scores.filter(score => score != null));
+    if (!prefix || !observed || (visit.outcome !== 'bust' && sum(observed) > visit.credited)) return null;
+    return { darts: remaining, points: visit.outcome === 'bust' ? 0 : sum(prefix) };
+}
+
+function bestLegCandidate(match: Match, leg: Leg, visits: InterpretedVisit[]): BestLegStat | null {
+    const samples = visits.flatMap(visit => visit.sample ? [visit.sample] : []);
+    if (samples.length !== visits.length || !isRemaining(match.startScore) || match.startScore < 2) return null;
+    const stat = average(samples, visits.length);
+    if (stat.value === null) return null;
+    return { legId: leg.id, matchId: match.id, startScore: match.startScore, dartsThrown: stat.darts, avg3Dart: stat.value };
+}
+
+function rankBestLeg(a: BestLegStat, b: BestLegStat): number {
+    const byId = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
+    return a.dartsThrown - b.dartsThrown || b.avg3Dart - a.avg3Dart
+        || byId(a.matchId, b.matchId) || byId(a.legId, b.legId);
+}
 
 function isCompletedMatch(match: Match): boolean {
     return match.status === 'COMPLETED';
 }
 
-/* =========================================================
-   Small existing helpers
-   ========================================================= */
-
 export function getMatchWinnerId(match: Match): string | undefined {
     if (!isCompletedMatch(match) || !match.legs.length) return undefined;
-
     if (match.legWinsByPlayer) {
         let bestId: string | undefined;
         let bestWins = -1;
-
         for (const [pid, wins] of Object.entries(match.legWinsByPlayer)) {
             if (wins > bestWins) {
                 bestWins = wins;
                 bestId = pid;
             }
         }
-
         return bestId;
     }
-
-    // fallback: winner of last leg
     return match.legs[match.legs.length - 1].winnerPlayerId;
 }
 
-/**
- * 3-dart average for one match only.
- */
-export function getPlayerMatchAverage(match: Match, playerId: string): number {
-    const visits = match.legs.flatMap(l => l.visits).filter(v => v.playerId === playerId);
-    if (visits.length === 0) return 0;
-
-    const total = visits.reduce((s, v) => s + (v.totalScore ?? 0), 0);
-    const darts = visits.reduce((s, v) => s + (Array.isArray(v.scores) ? v.scores.length : 3), 0);
-
-    if (darts === 0) return 0;
-    return (total / darts) * 3;
-}
-
-/**
- * Simple checkout rate for one match only.
- */
-export function getPlayerCheckoutRate(match: Match, playerId: string): {
-    successes: number;
-    opportunities: number;
-    pct: number;
-} {
-    const visits = match.legs.flatMap(l => l.visits).filter(v => v.playerId === playerId);
-
-    let opp = 0;
-    let success = 0;
-
-    for (const v of visits) {
-        const remainingBefore =
-            typeof v.remainingBefore === 'number'
-                ? v.remainingBefore
-                : v.isBust
-                    ? v.remainingAfter
-                    : v.remainingAfter + v.totalScore;
-
-        if (remainingBefore <= 170 && remainingBefore > 1) {
-            opp += 1;
-            if (v.isCheckout) success += 1;
-        }
-    }
+export function aggregatePlayerStats(matches: Match[], players: Player[], playerId: string): PlayerAggregatedStats {
+    const relevant = matches.filter(match => isCompletedMatch(match) && match.playerIds.includes(playerId));
+    const legs = relevant.flatMap(match => match.legs.map(leg => ({ match, leg, visits: playerVisits(leg, playerId) })))
+        .filter(item => item.visits.length > 0);
+    const visits = legs.flatMap(item => item.visits);
+    const won = legs.filter(({ leg }) => leg.winnerPlayerId === playerId);
+    const started = legs.filter(({ leg }) => leg.startingPlayerId === playerId);
+    const startedWon = won.filter(({ leg }) => leg.startingPlayerId === playerId).length;
+    const notStarted = legs.length - started.length;
+    const notStartedWon = won.length - startedWon;
+    const ranked = won.flatMap(({ match, leg, visits }) => {
+        const candidate = bestLegCandidate(match, leg, visits);
+        return candidate ? [candidate] : [];
+    }).sort(rankBestLeg);
 
     return {
-        successes: success,
-        opportunities: opp,
-        pct: opp === 0 ? 0 : (success / opp) * 100,
-    };
-}
-
-/* =========================================================
-   Phase 4 stats engine
-   ========================================================= */
-
-export type StatsWindowKey = 'lastSession' | 'last7d' | 'last30d' | 'allTime';
-
-export interface BasicRate {
-    attempts: number;
-    hits: number;
-    pct: number;
-}
-
-export interface StartedSplit {
-    legsStarted: number;
-    legsStartedWon: number;
-    startedPct: number;
-    legsNotStarted: number;
-    legsNotStartedWon: number;
-    notStartedPct: number;
-}
-
-export interface CheckoutSegments {
-    overall: BasicRate;
-    from40to80: BasicRate;
-    from81to120: BasicRate;
-    from121to170: BasicRate;
-}
-
-export interface DoubleTargetStat extends BasicRate {
-    label: string; // e.g. D20
-}
-
-export interface BestLegStat {
-    legId: string;
-    matchId: string;
-    dartsThrown: number;
-    avg3Dart: number;
-    score: number;
-}
-
-export interface PlayerAggregatedStats {
-    playerId: string;
-    playerName?: string;
-
-    matchesPlayed: number;
-    legsPlayed: number;
-    legsWon: number;
-
-    averages: {
-        overall3Dart: number;
-        first9: number;
-    };
-
-    legWinByStarting: StartedSplit;
-
-    checkouts: CheckoutSegments;
-
-    doubles: {
-        overall: BasicRate;
-        byTarget: DoubleTargetStat[];
-    };
-
-    highlights: {
-        bestLeg?: BestLegStat;
-        count100Plus: number;
-        count140Plus: number;
-        count180s: number;
+        ...summarizeVisits(visits), playerId, playerName: players.find(player => player.id === playerId)?.name,
+        matchesPlayed: relevant.length, legsPlayed: legs.length, legsWon: won.length,
+        first9: average(legs.flatMap(({ visits }) => {
+            const sample = firstNine(visits);
+            return sample ? [sample] : [];
+        }), legs.length),
+        legWinByStarting: {
+            legsStarted: started.length, legsStartedWon: startedWon,
+            startedPct: started.length ? startedWon * 100 / started.length : null,
+            legsNotStarted: notStarted, legsNotStartedWon: notStartedWon,
+            notStartedPct: notStarted ? notStartedWon * 100 / notStarted : null,
+        },
+        doubles: doubleLandings(visits),
+        bestLeg: ranked[0],
+        bestLegCoverage: coverage(ranked.length, won.length + legs.filter(({ leg }) => !leg.winnerPlayerId).length),
     };
 }
 
 export type PlayerStatsByWindow = Record<StatsWindowKey, PlayerAggregatedStats>;
 
-function pct(hits: number, attempts: number): number {
-    return attempts === 0 ? 0 : (hits / attempts) * 100;
-}
-
-function safeRemainingBefore(v: Visit): number {
-    if (typeof v.remainingBefore === 'number') return v.remainingBefore;
-    return v.isBust ? v.remainingAfter : v.remainingAfter + v.totalScore;
-}
-
-function visitDartCount(v: Visit): number {
-    return Array.isArray(v.scores) && v.scores.length > 0 ? v.scores.length : 3;
-}
-
-function makeRate(attempts = 0, hits = 0): BasicRate {
-    return { attempts, hits, pct: pct(hits, attempts) };
-}
-
-function windowStartDate(window: StatsWindowKey, allMatches: Match[], playerId: string): Date | null {
-    const playerMatches = allMatches
-        .filter(m => isCompletedMatch(m) && m.playerIds.includes(playerId))
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-    if (window === 'allTime') return null;
-
-    if (window === 'lastSession') {
-        if (playerMatches.length === 0) return null;
-        return new Date(playerMatches[0].createdAt);
-    }
-
+export function getPlayerStatsByWindow(matches: Match[], players: Player[], playerId: string): PlayerStatsByWindow {
+    const relevant = matches.filter(match => isCompletedMatch(match) && match.playerIds.includes(playerId));
+    const latest = [...relevant].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
     const now = Date.now();
-    if (window === 'last7d') return new Date(now - 7 * 24 * 60 * 60 * 1000);
-    if (window === 'last30d') return new Date(now - 30 * 24 * 60 * 60 * 1000);
-
-    return null;
-}
-
-function filterMatchesForWindow(matches: Match[], playerId: string, window: StatsWindowKey): Match[] {
-    const playerMatches = matches.filter(m => isCompletedMatch(m) && m.playerIds.includes(playerId));
-
-    if (window === 'allTime') return playerMatches;
-
-    if (window === 'lastSession') {
-        if (playerMatches.length === 0) return [];
-        const latest = [...playerMatches].sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        )[0];
-        return [latest];
-    }
-
-    const start = windowStartDate(window, matches, playerId);
-    if (!start) return playerMatches;
-
-    return playerMatches.filter(
-        m => new Date(m.createdAt).getTime() >= start.getTime()
-    );
-}
-
-function computeBestLeg(matchId: string, legId: string, visits: Visit[], playerId: string): BestLegStat | undefined {
-    const pv = visits.filter(v => v.playerId === playerId);
-    if (pv.length === 0) return undefined;
-
-    const total = pv.reduce((s, v) => s + v.totalScore, 0);
-    const darts = pv.reduce((s, v) => s + visitDartCount(v), 0);
-    if (darts === 0) return undefined;
-
+    const since = (days: number) => relevant.filter(match => Date.parse(match.createdAt) >= now - days * 86_400_000);
     return {
-        legId,
-        matchId,
-        dartsThrown: darts,
-        avg3Dart: (total / darts) * 3,
-        score: total,
+        lastSession: aggregatePlayerStats(latest ? [latest] : [], players, playerId),
+        last7d: aggregatePlayerStats(since(7), players, playerId),
+        last30d: aggregatePlayerStats(since(30), players, playerId),
+        allTime: aggregatePlayerStats(relevant, players, playerId),
     };
-}
-
-function compareBestLeg(a?: BestLegStat, b?: BestLegStat): BestLegStat | undefined {
-    if (!a) return b;
-    if (!b) return a;
-
-    // Prefer fewer darts; if tied, prefer higher average
-    if (b.dartsThrown < a.dartsThrown) return b;
-    if (b.dartsThrown > a.dartsThrown) return a;
-
-    if (b.avg3Dart > a.avg3Dart) return b;
-    return a;
-}
-
-/**
- * Core aggregation for one player across a list of matches.
- */
-export function aggregatePlayerStats(
-    matches: Match[],
-    players: Player[],
-    playerId: string
-): PlayerAggregatedStats {
-    const playerName = players.find(p => p.id === playerId)?.name;
-
-    const relevantMatches = matches.filter(m => isCompletedMatch(m) && m.playerIds.includes(playerId));
-
-    let matchesPlayed = relevantMatches.length;
-    let legsPlayed = 0;
-    let legsWon = 0;
-
-    let totalScored = 0;
-    let totalDarts = 0;
-
-    let first9Scored = 0;
-    let first9Darts = 0;
-
-    let legsStarted = 0;
-    let legsStartedWon = 0;
-    let legsNotStarted = 0;
-    let legsNotStartedWon = 0;
-
-    let checkoutOppOverall = 0;
-    let checkoutHitOverall = 0;
-
-    let opp40to80 = 0;
-    let hit40to80 = 0;
-    let opp81to120 = 0;
-    let hit81to120 = 0;
-    let opp121to170 = 0;
-    let hit121to170 = 0;
-
-    let doublesAttemptedOverall = 0;
-    let doublesHitOverall = 0;
-    const doublesByTargetMap = new Map<string, { attempts: number; hits: number }>();
-
-    let count100Plus = 0;
-    let count140Plus = 0;
-    let count180s = 0;
-
-    let bestLeg: BestLegStat | undefined = undefined;
-
-    for (const match of relevantMatches) {
-        for (const leg of match.legs) {
-            const playerVisits = leg.visits.filter(v => v.playerId === playerId);
-            if (playerVisits.length === 0) continue;
-
-            legsPlayed += 1;
-            if (leg.winnerPlayerId === playerId) legsWon += 1;
-
-            const started = leg.startingPlayerId === playerId;
-            if (started) {
-                legsStarted += 1;
-                if (leg.winnerPlayerId === playerId) legsStartedWon += 1;
-            } else {
-                legsNotStarted += 1;
-                if (leg.winnerPlayerId === playerId) legsNotStartedWon += 1;
-            }
-
-            // Full average
-            for (const v of playerVisits) {
-                totalScored += v.totalScore ?? 0;
-                totalDarts += visitDartCount(v);
-
-                if (v.totalScore >= 100) count100Plus += 1;
-                if (v.totalScore >= 140) count140Plus += 1;
-                if (v.totalScore === 180) count180s += 1;
-
-                const remainingBefore = safeRemainingBefore(v);
-
-                // Checkout opportunities
-                if (remainingBefore <= 170 && remainingBefore > 1) {
-                    checkoutOppOverall += 1;
-                    if (v.isCheckout) checkoutHitOverall += 1;
-
-                    if (remainingBefore >= 40 && remainingBefore <= 80) {
-                        opp40to80 += 1;
-                        if (v.isCheckout) hit40to80 += 1;
-                    } else if (remainingBefore >= 81 && remainingBefore <= 120) {
-                        opp81to120 += 1;
-                        if (v.isCheckout) hit81to120 += 1;
-                    } else if (remainingBefore >= 121 && remainingBefore <= 170) {
-                        opp121to170 += 1;
-                        if (v.isCheckout) hit121to170 += 1;
-                    }
-                }
-
-                // Double hit rate
-                // Requires segments + multipliers from per-dart storage.
-                if (Array.isArray(v.segments) && Array.isArray(v.multipliers)) {
-                    for (let i = 0; i < Math.min(v.segments.length, v.multipliers.length); i++) {
-                        const seg = v.segments[i];
-                        const mult = v.multipliers[i];
-
-                        if (mult !== 2) continue; // only doubles counted here
-
-                        const label = seg === 25 ? 'BULL' : `D${seg}`;
-                        doublesAttemptedOverall += 1;
-
-                        // If multiplier is 2 and the dart was recorded, treat it as a hit of that double target
-                        doublesHitOverall += 1;
-
-                        const prev = doublesByTargetMap.get(label) ?? { attempts: 0, hits: 0 };
-                        prev.attempts += 1;
-                        prev.hits += 1;
-                        doublesByTargetMap.set(label, prev);
-                    }
-                }
-            }
-
-            // First 9 darts = first 3 visits in each leg
-            const firstThreeVisits = playerVisits.slice(0, 3);
-            for (const v of firstThreeVisits) {
-                first9Scored += v.totalScore ?? 0;
-                first9Darts += visitDartCount(v);
-            }
-
-            // Best leg
-            bestLeg = compareBestLeg(bestLeg, computeBestLeg(match.id, leg.id, leg.visits, playerId));
-        }
-    }
-
-    const doublesByTarget: DoubleTargetStat[] = [...doublesByTargetMap.entries()]
-        .map(([label, v]) => ({
-            label,
-            attempts: v.attempts,
-            hits: v.hits,
-            pct: pct(v.hits, v.attempts),
-        }))
-        .sort((a, b) => {
-            // sort by attempts desc, then label
-            if (b.attempts !== a.attempts) return b.attempts - a.attempts;
-            return a.label.localeCompare(b.label);
-        });
-
-    return {
-        playerId,
-        playerName,
-
-        matchesPlayed,
-        legsPlayed,
-        legsWon,
-
-        averages: {
-            overall3Dart: totalDarts === 0 ? 0 : (totalScored / totalDarts) * 3,
-            first9: first9Darts === 0 ? 0 : (first9Scored / first9Darts) * 3,
-        },
-
-        legWinByStarting: {
-            legsStarted,
-            legsStartedWon,
-            startedPct: pct(legsStartedWon, legsStarted),
-            legsNotStarted,
-            legsNotStartedWon,
-            notStartedPct: pct(legsNotStartedWon, legsNotStarted),
-        },
-
-        checkouts: {
-            overall: makeRate(checkoutOppOverall, checkoutHitOverall),
-            from40to80: makeRate(opp40to80, hit40to80),
-            from81to120: makeRate(opp81to120, hit81to120),
-            from121to170: makeRate(opp121to170, hit121to170),
-        },
-
-        doubles: {
-            overall: makeRate(doublesAttemptedOverall, doublesHitOverall),
-            byTarget: doublesByTarget,
-        },
-
-        highlights: {
-            bestLeg,
-            count100Plus,
-            count140Plus,
-            count180s,
-        },
-    };
-}
-
-/**
- * One function to get all windows for one player.
- * This is what your PlayerStatsScreen should call.
- */
-export function getPlayerStatsByWindow(
-    matches: Match[],
-    players: Player[],
-    playerId: string
-): PlayerStatsByWindow {
-    const windows: StatsWindowKey[] = ['lastSession', 'last7d', 'last30d', 'allTime'];
-
-    const result = {} as PlayerStatsByWindow;
-
-    for (const window of windows) {
-        const filtered = filterMatchesForWindow(matches, playerId, window);
-        result[window] = aggregatePlayerStats(filtered, players, playerId);
-    }
-
-    return result;
 }

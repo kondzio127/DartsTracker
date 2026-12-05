@@ -1,0 +1,47 @@
+# Expo dependency modernisation
+
+## Scope and starting point
+
+- Approved checkpoint `1aeb7a049fdbf4f1a42b63dfc924ff8031832adf` on `feat/visual-dartboard`. The local checkout and the live origin feature ref matched, and the working tree was clean.
+- Migration branch `chore/expo-modernisation-v2`, created from that checkpoint on 5 December 2026. Origin had no branch of the same name. Origin's default branch pointed to `main` at `1524ba53252b0b07b38e782d97222ba6d679ac3a`.
+- The stable upgrade path is Expo 54.0.33 → 54.0.38 → SDK 55 → SDK 56 → SDK 57 → SDK 58. SDK 58 was the latest stable series in the [Expo SDK index](https://expo.dev/sdk). Follow the [Expo upgrade walkthrough](https://docs.expo.dev/workflow/upgrading-expo-sdk-walkthrough/) and release notes for [54](https://expo.dev/changelog/sdk-54), [55](https://expo.dev/changelog/sdk-55), [56](https://expo.dev/changelog/sdk-56), [57](https://expo.dev/changelog/sdk-57) and [58](https://expo.dev/changelog/sdk-58).
+
+## Baseline
+
+| Dependency or tool | Installed version |
+| --- | --- |
+| Node / npm | 22.17.0 / 10.9.2 |
+| Node for Chrome audits | 24.16.0 |
+| Expo / Expo SQLite / Expo Status Bar | 54.0.33 / 16.0.10 / 3.0.9 |
+| React Native / React Native Web | 0.81.5 / 0.21.4 |
+| React / React DOM / React types | 19.1.0 / 19.1.0 / 19.1.17 |
+| TypeScript / Zustand | 5.9.3 / 5.0.11 |
+| AsyncStorage / React Native SVG | 2.2.0 / 15.12.1 |
+| React Navigation Native / Native Stack | 7.1.28 / 7.13.0 |
+| React Native Screens / Safe Area Context | 4.16.0 / 5.6.2 |
+| Babel core / Expo Babel preset | 7.29.0 / 54.0.10 |
+| Metro / Expo Metro / Expo Metro runtime | 0.83.3 / 54.2.0 / 6.1.2 |
+
+The project uses the Expo app config and a TypeScript registration entry point, with React Navigation and no checked-in Android or iOS project. The config enables the New Architecture, configures the legacy splash fields and loads the SQLite config plugin. SQLite remains dormant in gameplay. Babel uses the Expo preset with its web `import.meta` transform enabled. There is no custom Metro config. The test script compiles its TypeScript inputs and runs the Node test runner. Chrome audits run separately using the checked-in harnesses under `tests/audit`.
+
+- All 184 automated tests passed. TypeScript, `git diff --check`, `npm ls --depth=0` and Expo public config validation passed.
+- Expo's dependency check and Expo Doctor flagged the same pre-existing patch mismatch. Expo 54.0.33 was installed and Expo's compatibility service expected `~54.0.37`. Doctor passed 17 of 18 checks.
+- Both full and production npm audits reported 44 affected packages (1 low, 23 moderate, 17 high, 3 critical). Expo and React Native were direct moderate findings through transitive dependencies. The critical findings affected `cross-spawn`, `shell-quote` and `tar` in the tooling dependency tree. Preserve the raw audit reports and compare with each SDK stage before selecting compatible fixes.
+- Expo Web served successfully. All four isolated Chrome audit modes passed with zero uncaught browser exceptions. X01 checked 12 matches against its independent ledger. The historical fixtures passed. Recommendations checked saved gameplay parity, and Practice checked four complete sessions, mixed input, restore and the 70% / 80% / 50% accuracy and coverage example. Each layout audit covered all 16 theme and viewport combinations. The captured Precision matrix establishes the visual baseline.
+- Expo production export generated a web bundle and Android and iOS Hermes bytecode. Windows restricted the initial Chrome and Hermes processes in the sandbox. The checks succeeded with reviewed permissions and isolated Chrome profiles.
+
+## Local verification environment
+
+The Windows host has Chrome and a previously installed portable Node 24 runtime for the browser harness. PowerShell's script policy requires the Windows `.cmd` launchers for npm and npx. No local JDK, `adb`, Android SDK or Xcode was found in the inspected locations. Record production bundles and native application builds independently.
+
+## SDK 54 patch
+
+- Used `expo install expo@~54.0.38 --fix` to align the patch. The other direct dependencies stayed at their baseline versions. The lockfile captures the updated Expo toolchain and its transitive resolutions.
+- `npm ci --no-audit` reproduced the lockfile with Node 24.16.0 and npm 10.9.2. Tests passed 184/184. TypeScript, Git whitespace, dependency-tree resolution, Expo config and `expo install --check` passed. Expo Doctor passed 18/18. Metro rebuilt a file-map cache written under Node 22 after the test runtime moved to Node 24.
+- Expo Web returned HTTP 200 for the page and development bundle. Production export generated the same web JavaScript as the baseline and new Hermes bytecode for both Android and iOS.
+- X01 passed all 12 matches and ledger comparisons. Historical fixtures, recommendations and all four Practice sessions passed with zero uncaught browser exceptions. Both layout audits covered all 16 combinations. Of 273 captures, 263 matched byte for byte. Side-by-side review of the remaining captures found no change in layout or dartboard geometry.
+- Both npm audits reported 34 affected packages (1 low, 20 moderate, 12 high, 1 critical). The `cross-spawn` and `tar` critical findings cleared. The remaining critical path was `react-native → react-devtools-core → shell-quote`, which is used by development tooling. `react-devtools-core` accepts a fixed `shell-quote` 1.x release, so recheck the lockfile resolution with SDK 55.
+
+## Resume point
+
+SDK 54.0.38 passed the gate. Use the SDK 55 release instructions next. Verify each stage before committing or moving to the next SDK. Keep browser reports, screenshots, temporary Chrome profiles and Expo exports under the temporary directory.

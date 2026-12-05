@@ -1,6 +1,8 @@
 import type { DartboardPoint } from '../engine/dartboardSelection';
 import { DARTBOARD_BANDS, DARTBOARD_SECTORS } from '../engine/dartboardGeometry';
-import type { BoardTarget } from '../types/scoring';
+import type { IntendedTarget } from '../types/scoring';
+
+export type DartboardHighlight = Exclude<IntendedTarget, { kind: 'unknown' }>;
 
 export function fitBoardDiameter(usableWidth: number, usableHeight: number) {
     const width = Math.min(520, Math.floor(usableWidth));
@@ -24,10 +26,12 @@ export const boardLabels = DARTBOARD_SECTORS.map(({ segment, startAngle, endAngl
     segment, ...boardPoint(labelRadius, (startAngle + endAngle) / 2),
 }));
 
-export function targetRegions(target: BoardTarget) {
-    const sector = target.kind === 'number' ? DARTBOARD_SECTORS.find(item => item.segment === target.segment) : undefined;
+export function targetRegions(target: DartboardHighlight) {
+    const sector = target.kind !== 'bull' ? DARTBOARD_SECTORS.find(item => item.segment === target.segment) : undefined;
+    if (target.kind !== 'bull' && !sector) return [];
     return DARTBOARD_BANDS.flatMap((band, index) => {
-        if (band.kind === 'miss' || band.multiplier !== target.multiplier || (!!sector !== (index >= 2))) return [];
+        if (band.kind === 'miss' || (!!sector !== (index >= 2))
+            || (target.kind !== 'any-ring' && band.multiplier !== target.multiplier)) return [];
         return [{ kind: band.kind, inner: DARTBOARD_BANDS[index - 1]?.outerRadius ?? 0, outer: band.outerRadius, sector }];
     });
 }
@@ -38,7 +42,7 @@ export const markerBadgeRadius = 0.047;
 const distance = (a: DartboardPoint, b: DartboardPoint) => Math.hypot(a.x - b.x, a.y - b.y);
 
 /** Stored landing points stay fixed. Only their numbered captions are placed. */
-export function placeDartBadges(landings: readonly Landing[], target?: BoardTarget, previous: readonly PlacedDart[] = []): PlacedDart[] {
+export function placeDartBadges(landings: readonly Landing[], target?: DartboardHighlight, previous: readonly PlacedDart[] = []): PlacedDart[] {
     const reserved = target ? targetRegions(target) : [];
     const placed: PlacedDart[] = [];
     const clearance = markerBadgeRadius + 0.012;

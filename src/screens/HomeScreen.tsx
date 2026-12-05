@@ -31,6 +31,7 @@ export default function HomeScreen({ navigation }: Props) {
 
                 <View style={{ gap: 10, marginTop: 16 }}>
                     <ThemedButton label="New Game" onPress={() => navigation.navigate('NewMatch')} />
+                    <ThemedButton label="Practice Arena" onPress={() => navigation.navigate('PracticeArena')} variant="secondary" />
                     <ThemedButton label="Players" variant="secondary" onPress={() => navigation.navigate('Players')} />
                     <ThemedButton label="History" variant="secondary" onPress={() => navigation.navigate('History')} />
                     {__DEV__ && (
@@ -48,7 +49,7 @@ export default function HomeScreen({ navigation }: Props) {
 
                     {hasActivePractice && (
                         <ThemedButton
-                            label="Resume Around the Clock"
+                            label="Resume Classic Around the Clock"
                             variant="primary"
                             onPress={() => navigation.navigate('AroundTheClock')}
                         />

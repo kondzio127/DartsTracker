@@ -770,8 +770,8 @@ async function recommendations(c, results, output) {
 
 async function main() {
     const [, , portFile, output, mode = 'gameplay'] = process.argv;
-    if (!portFile || !output || !['gameplay', 'fixtures', 'recommendations'].includes(mode)) {
-        throw Error('Pass a fresh Chrome CDP port file, report path and gameplay, fixtures or recommendations.');
+    if (!portFile || !output || !['gameplay', 'fixtures', 'recommendations', 'practice'].includes(mode)) {
+        throw Error('Pass a fresh Chrome CDP port file, report path and gameplay, fixtures, recommendations or practice.');
     }
     const results = { mode, matches: [], aggregate: [] };
     const c = await chrome(portFile);
@@ -784,7 +784,8 @@ async function main() {
     try {
         if (mode === 'gameplay') await gameplay(c, results, output);
         else if (mode === 'fixtures') await fixtures(c, results);
-        else await recommendations(c, results, output);
+        else if (mode === 'recommendations') await recommendations(c, results, output);
+        else await require('./practice-browser-audit.cjs')(c, results, output);
         assert.deepEqual(c.errors, []);
     } catch (error) {
         results.failure = { error: String(error.stack ?? error), body: await c.body(), saved: await c.saved() };
@@ -796,4 +797,10 @@ async function main() {
     }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+let completed = false;
+process.once('beforeExit', () => {
+    if (completed) return;
+    console.error('The browser connection ended before the audit completed.');
+    process.exitCode = 1;
+});
+main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { completed = true; });

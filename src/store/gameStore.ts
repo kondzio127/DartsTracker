@@ -29,6 +29,10 @@ import { completeX01LegIfNeeded, endX01Turn, recordX01Dart, resolveVisitCompleti
 import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
 import { createX01Confirmation } from './x01Confirmation';
+import { changePractice, readPractice, recordPracticeAttempt } from '../application/practiceOperations';
+import type { PracticeCommand, PracticeInputContext } from '../application/practiceOperations';
+import type { PracticeObservation } from '../types/practice';
+import { acknowledgePracticeWrite, getPracticeSaveStatus, trackPracticeWrite } from './practiceSaveStatus';
 
 const uuid = () => Math.random().toString(36).slice(2);
 const DARTS_PER_TURN = 3;
@@ -140,6 +144,8 @@ interface GameState {
     aroundTheClockStartedAt?: string;
     aroundTheClockWinnerPlayerId?: string;
     aroundTheClockUndoStack: AroundTheClockUndoSnapshot[];
+    /** Keep the raw value intact so unrelated saves round-trip unsupported practice data. */
+    practice?: unknown;
 
     addPlayer: (name: string, nickname?: string, flag?: string) => Player | undefined;
     updatePlayer: (playerId: string, updates: Partial<Omit<Player, 'id' | 'createdAt'>>) => void;
@@ -162,6 +168,9 @@ interface GameState {
     registerAroundTheClockDart: (hit: boolean) => void;
     undoAroundTheClockDart: () => void;
     resetAroundTheClock: () => void;
+    changePractice: (command: PracticeCommand) => boolean;
+    recordPracticeAttempt: (context: PracticeInputContext, input: PracticeObservation) => ReturnType<typeof recordPracticeAttempt>;
+    retryPracticeSave: () => void;
 }
 
 export type GameHydrationStatus =
@@ -228,7 +237,15 @@ const recoveryStorage = {
             throw error; // Zustand handles the hydration rejection; hasHydrated remains false.
         }
     }),
-    setItem: (key: string, value: string) => serializeStorage(() => AsyncStorage.setItem(key, value)),
+    setItem: (key: string, value: string, verifyPractice = false) => serializeStorage(async () => {
+        try {
+            await AsyncStorage.setItem(key, value);
+        } catch (error) {
+            // A rejected promise can follow a successful write. Check inside the
+            // same queue so no subsequent writer can race this acknowledgement.
+            if (!verifyPractice || await AsyncStorage.getItem(key) !== value) throw error;
+        }
+    }),
     removeItem: (key: string) => serializeStorage(() => AsyncStorage.removeItem(key)),
 };
 
@@ -248,11 +265,23 @@ function persistedGameState(state: GameState) {
         aroundTheClockStartedAt: state.aroundTheClockStartedAt,
         aroundTheClockWinnerPlayerId: state.aroundTheClockWinnerPlayerId,
         aroundTheClockUndoStack: state.aroundTheClockUndoStack,
+        practice: state.practice,
     };
 }
 
 type PersistedGameState = Partial<ReturnType<typeof persistedGameState>>;
 type GamePersistence = [['zustand/persist', PersistedGameState]];
+const jsonStorage = createJSONStorage<PersistedGameState>(() => recoveryStorage)!;
+const gameStorage: typeof jsonStorage = {
+    ...jsonStorage,
+    setItem: (key, value) => {
+        const payload = value.state.practice;
+        const trackWrite = payload !== undefined && readPractice(payload).writable && getPracticeSaveStatus(payload) !== 'saved';
+        const write = recoveryStorage.setItem(key, JSON.stringify(value), trackWrite);
+        if (trackWrite) trackPracticeWrite(payload, write);
+        return write;
+    },
+};
 const confirmation = createX01Confirmation({
     read: () => AsyncStorage.getItem(gameStorageKey),
     write: candidate => AsyncStorage.setItem(gameStorageKey, candidate),
@@ -260,6 +289,7 @@ const confirmation = createX01Confirmation({
 });
 export const getX01ConfirmationStatus = confirmation.status;
 export const subscribeX01ConfirmationStatus = confirmation.subscribe;
+export const isX01ConfirmationLocked = confirmation.locked;
 
 const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, get, api) => {
     const isCurrent = (context: X01InputContext) => !staleInput(get(), context);
@@ -276,13 +306,21 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
     }
     // Use the vanilla setter for an acknowledged transition. Calling the
     // persist-wrapped setter here would write the same snapshot again.
-    const publishConfirmed = (result: X01OperationResult) => publish(result.state);
+    const publishConfirmed = (result: X01OperationResult) => {
+        publish(result.state);
+        acknowledgePracticeWrite(get().practice);
+    };
 
     const initialize: StateCreator<GameState> = save => {
         const set = (update: Partial<GameState> | ((state: GameState) => Partial<GameState>)) => {
             if (confirmation.locked()) return;
             saveMutation(() => save(update));
             confirmation.discardIfStale(isCurrent);
+        };
+        const writablePractice = () => {
+            if (publishingMutation || confirmation.locked() || gameHydrationStatus.status !== 'ready') return;
+            const view = readPractice(get().practice);
+            if (view.writable) return view.data;
         };
         return {
             players: [],
@@ -301,6 +339,28 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             aroundTheClockStartedAt: undefined,
             aroundTheClockWinnerPlayerId: undefined,
             aroundTheClockUndoStack: [],
+            practice: undefined,
+
+            changePractice: command => {
+                const data = writablePractice();
+                if (!data) return false;
+                if (command.type === 'start' && command.playerIds.some(id => !get().players.some(p => p.id === id && !p.isHidden))) return false;
+                const practice = changePractice(data, command, { id: command.type === 'start' ? uuid() : command.sessionId, now: new Date().toISOString() });
+                if (!practice) return false;
+                set({ practice });
+                return true;
+            },
+            recordPracticeAttempt: (context, input) => {
+                const data = writablePractice();
+                const result = data && recordPracticeAttempt(data, context, input, new Date().toISOString());
+                if (result) set({ practice: result.next });
+                return result;
+            },
+            retryPracticeSave: () => {
+                if (!writablePractice()) return;
+                const { practice } = get();
+                if (getPracticeSaveStatus(practice) === 'failed') set({ practice });
+            },
 
             addPlayer: (name, nickname, flag) => {
                 if (confirmation.locked()) return;
@@ -657,7 +717,11 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
         {
             name: gameStorageKey,
             version: gameStorageVersion,
-            storage: createJSONStorage(() => recoveryStorage),
+            storage: gameStorage,
+            merge: (saved, current) => {
+                const fields = saved as PersistedGameState | undefined;
+                return { ...current, ...fields, practice: fields?.practice };
+            },
             onRehydrateStorage: () => {
                 publishHydrationStatus({ status: 'loading' });
                 return (_state, error) => {
@@ -798,7 +862,10 @@ export const useGameStore = create<GameState>()(createGameState);
 
 // This event runs after hasHydrated becomes true, including automatic startup.
 // recoveryStorage is async, so registration precedes startup completion.
-useGameStore.persist.onFinishHydration(() => publishHydrationStatus({ status: 'ready' }));
+useGameStore.persist.onFinishHydration(state => {
+    if (readPractice(state.practice).writable) acknowledgePracticeWrite(state.practice);
+    publishHydrationStatus({ status: 'ready' });
+});
 
 /** Coalesce repeated UI retries; loading is published synchronously by rehydrate(). */
 export async function retryGameHydration(): Promise<void> {

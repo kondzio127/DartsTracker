@@ -9,12 +9,11 @@ import type {
     DartboardInputMode, DartboardPoint, DartboardSelection, PrecisionEvent, PrecisionGesture, SubmitBoardDart,
 } from '../engine/dartboardSelection';
 import { getLandingScore } from '../engine/scoringValidation';
-import type { BoardTarget } from '../types/scoring';
 import { useAppTheme } from '../theme/useAppTheme';
 import DartboardPrecisionSurface from './DartboardPrecisionSurface';
 import { landingLabel } from './DartboardVisitCards';
 import { boardLabels, boardPoint, magnifierCorner, markerBadgeRadius, placeDartBadges, targetRegions } from './dartboardLayout';
-import type { PlacedDart } from './dartboardLayout';
+import type { DartboardHighlight, PlacedDart } from './dartboardLayout';
 
 export type DartboardMarker = { index: number; selection: DartboardSelection };
 
@@ -28,7 +27,7 @@ type Props = {
     size?: number;
     viewport?: { width: number; height: number };
     showInstructions?: boolean;
-    recommendationTarget?: BoardTarget;
+    recommendationTarget?: DartboardHighlight;
 };
 
 const boardColors = {
@@ -104,7 +103,7 @@ function recommendationTint(accent: string): string {
     return `#${channels.join('')}`;
 }
 
-function RecommendationHighlight({ target, color }: { target: BoardTarget; color: string }) {
+function RecommendationHighlight({ target, color }: { target: DartboardHighlight; color: string }) {
     return (
         <G testID="dartboard-recommendation" pointerEvents="none" accessible={false} aria-hidden
             fill={color} fillOpacity={0.3}>
@@ -153,7 +152,7 @@ function LandingDots({ markers, magnified = false }: { markers: readonly Dartboa
     );
 }
 
-const BoardFace = React.memo(function BoardFace({ recommendationTarget }: { recommendationTarget?: BoardTarget }) {
+const BoardFace = React.memo(function BoardFace({ recommendationTarget }: { recommendationTarget?: DartboardHighlight }) {
     const theme = useAppTheme();
     return (
         <>
@@ -185,7 +184,7 @@ type PrecisionPreview = { point: DartboardPoint; corner: ReturnType<typeof magni
 
 function DartboardMagnifier({ point, corner, boardWidth, recommendationTarget, markers }: PrecisionPreview & {
     boardWidth: number;
-    recommendationTarget?: BoardTarget;
+    recommendationTarget?: DartboardHighlight;
     markers: readonly DartboardMarker[];
 }) {
     const theme = useAppTheme();
@@ -324,9 +323,12 @@ export default function VisualDartboard({
     const previousBadges = useRef<readonly PlacedDart[]>([]);
     const markers = placeDartBadges(acceptedMarkers, recommendationTarget, previousBadges.current);
     useLayoutEffect(() => { previousBadges.current = markers; });
-    const outlineOverlaps = lastLanding && recommendationTarget && lastLanding.kind === recommendationTarget.kind
-        && lastLanding.multiplier === recommendationTarget.multiplier
-        && (lastLanding.kind === 'bull' || (recommendationTarget.kind === 'number' && lastLanding.segment === recommendationTarget.segment));
+    const outlineOverlaps = lastLanding && recommendationTarget && (
+        recommendationTarget.kind === 'any-ring'
+            ? lastLanding.kind === 'number' && lastLanding.segment === recommendationTarget.segment
+            : lastLanding.kind === recommendationTarget.kind && lastLanding.multiplier === recommendationTarget.multiplier
+                && (lastLanding.kind === 'bull' || (recommendationTarget.kind === 'number' && lastLanding.segment === recommendationTarget.segment))
+    );
 
     function selectDart(point: DartboardPoint) {
         const press = pressSubmission.current;

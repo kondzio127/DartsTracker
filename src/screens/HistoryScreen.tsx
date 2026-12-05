@@ -4,6 +4,7 @@ import { useAppTheme } from '../theme/useAppTheme';
 import { ThemeTokens } from '../theme/themes';
 import Text from '../theme/ThemedText';
 import ThemedCard from '../theme/ThemedCard';
+import ThemedButton from '../theme/ThemedButton';
 import React, { useMemo, useState } from 'react';
 import { View, FlatList, Pressable, ScrollView, StyleSheet } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -11,6 +12,7 @@ import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';
 import { MatchStatus } from '../types/domain';
 import { getMatchWinnerId } from '../utils/stats';
+import { readPractice } from '../application/practiceOperations';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'History'>;
 
@@ -20,7 +22,7 @@ type PlayerFilter = 'ALL' | string;
 
 type HistoryItem =
     | { kind: 'match'; id: string; date: string }
-    | { kind: 'practice'; id: string; date: string };
+    | { kind: 'practice' | 'board-practice'; id: string; date: string };
 
 const STATUS_LABELS: Record<StatusFilter, string> = {
     COMPLETED: 'Completed',
@@ -29,13 +31,14 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
     ALL: 'All statuses',
 };
 
-export default function HistoryScreen({ navigation }: Props) {
+export default function HistoryScreen({ navigation, route }: Props) {
     const theme = useAppTheme();
     const styles = useThemeMemo(() => createStyles(theme), [theme]);
     const showAlert = useAppAlert();
     const matches = useGameStore(s => s.matches);
     const players = useGameStore(s => s.players);
     const aroundTheClockSessions = useGameStore(s => s.aroundTheClockSessions);
+    const { data: practice } = readPractice(useGameStore(s => s.practice));
     const currentMatch = useGameStore(s => s.currentMatch);
     const currentLegState = useGameStore(s => s.currentLegState);
     const currentLegId = useGameStore(s => s.currentLegId);
@@ -47,8 +50,8 @@ export default function HistoryScreen({ navigation }: Props) {
         [players]
     );
 
-    const [mode, setMode] = useState<ModeFilter>('ALL');
-    const [status, setStatus] = useState<StatusFilter>('COMPLETED');
+    const [mode, setMode] = useState<ModeFilter>(route?.params?.mode ?? 'ALL');
+    const [status, setStatus] = useState<StatusFilter>(route?.params?.mode === 'PRACTICE' ? 'ALL' : 'COMPLETED');
     const [playerFilter, setPlayerFilter] = useState<PlayerFilter>('ALL');
 
     const playerName = (id: string) => players.find(p => p.id === id)?.name ?? 'Unknown';
@@ -77,6 +80,13 @@ export default function HistoryScreen({ navigation }: Props) {
                 list.push({ kind: 'practice', id: session.id, date: session.finishedAt });
             }
         }
+        if (mode === 'ALL' || mode === 'PRACTICE') {
+            for (const session of practice?.history ?? []) {
+                if (session.status !== 'completed' && session.status !== 'abandoned') continue;
+                if (status !== 'ALL' && status !== session.status.toUpperCase()) continue;
+                list.push({ kind: 'board-practice', id: session.id, date: session.endedAt });
+            }
+        }
 
         const filtered = list.filter(item => {
             if (playerFilter === 'ALL') return true;
@@ -86,13 +96,13 @@ export default function HistoryScreen({ navigation }: Props) {
                 return match?.playerIds.includes(playerFilter) ?? false;
             }
 
-            const session = aroundTheClockSessions.find(s => s.id === item.id);
+            const session = item.kind === 'board-practice' ? practice?.history.find(s => s.id === item.id) : aroundTheClockSessions.find(s => s.id === item.id);
             return session?.playerIds.includes(playerFilter) ?? false;
         });
 
         filtered.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         return filtered;
-    }, [mode, status, playerFilter, matches, aroundTheClockSessions]);
+    }, [mode, status, playerFilter, matches, aroundTheClockSessions, practice]);
 
     const restartMatch = (matchId: string) => {
         const match = matches.find(m => m.id === matchId);
@@ -192,6 +202,22 @@ export default function HistoryScreen({ navigation }: Props) {
                     <Text style={styles.emptyText}>No sessions match these filters.</Text>
                 }
                 renderItem={({ item }) => {
+                    if (item.kind === 'board-practice') {
+                        const session = practice?.history.find(s => s.id === item.id);
+                        if (!session) return null;
+                        return <ThemedCard style={styles.card}>
+                            <Text style={styles.cardDate}>{new Date(item.date).toLocaleString()}</Text>
+                            <Text style={session.status === 'completed' ? styles.statusCompleted : styles.statusAbandoned}>
+                                {session.status === 'completed' ? 'Completed' : 'Abandoned'} Standard practice
+                            </Text>
+                            <Text>Standard Around the Clock</Text>
+                            <Text>Players: {session.playerIds.map(playerName).join(', ')}</Text>
+                            <View style={styles.actionRow}>
+                                <ThemedButton label="View practice details" variant="secondary"
+                                    onPress={() => navigation.navigate('PracticeResults', { sessionId: session.id })} />
+                            </View>
+                        </ThemedCard>;
+                    }
                     if (item.kind === 'practice') {
                         const session = aroundTheClockSessions.find(s => s.id === item.id);
                         if (!session) return null;
@@ -211,7 +237,7 @@ export default function HistoryScreen({ navigation }: Props) {
                                     {new Date(session.finishedAt).toLocaleString()}
                                 </Text>
                                 <Text style={styles.statusCompleted}>Completed practice</Text>
-                                <Text>Around the Clock · 1–{session.maxTarget}</Text>
+                                <Text>Classic Around the Clock · 1–{session.maxTarget}</Text>
                                 <Text>Players: {playersText}</Text>
                                 <Text>Winner: {winnerName}</Text>
                                 <Text>Total darts: {totalDarts}</Text>

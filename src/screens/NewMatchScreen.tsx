@@ -25,7 +25,6 @@ import type { X01VisitCompletionPolicy } from '../types/domain';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'NewMatch'>;
 
-type GameModeUI = 'X01' | 'AROUND_THE_CLOCK';
 type FormatType = 'single' | 'bestOf';
 
 
@@ -39,7 +38,6 @@ export default function NewMatchScreen({ navigation }: Props) {
     // -------------------- Store --------------------
     const players = useGameStore(s => s.players);
     const startMatch = useGameStore(s => s.startMatch);
-    const startAroundTheClock = useGameStore(s => s.startAroundTheClock);
 
     // Only show active players, sorted (predictable list)
     const activePlayers = useMemo(
@@ -48,7 +46,6 @@ export default function NewMatchScreen({ navigation }: Props) {
     );
 
     // -------------------- UI state --------------------
-    const [gameMode, setGameMode] = useState<GameModeUI>('X01');
     const [playerSearch, setPlayerSearch] = useState('');
     const [selectedPlayerIds, setSelectedPlayerIds] = useState<string[]>([]);
 
@@ -58,8 +55,6 @@ export default function NewMatchScreen({ navigation }: Props) {
     const [bestOfLegs, setBestOfLegs] = useState<number>(3);
     const [visitCompletionPolicy, setVisitCompletionPolicy] = useState<X01VisitCompletionPolicy>('automatic');
 
-    // Practice settings
-    const [maxTarget, setMaxTarget] = useState<number>(20);
 
     // -------------------- Derived state --------------------
     const filteredPlayers = useMemo(() => {
@@ -94,9 +89,7 @@ export default function NewMatchScreen({ navigation }: Props) {
     const firstTo = Math.floor(bestOfNormalized / 2) + 1;
 
     const canStartPlayers = selectedPlayerIds.length >= 1 && selectedPlayerIds.length <= MAX_PLAYERS;
-    const canStartX01 = canStartPlayers && startScore >= 2;
-    const canStartATC = canStartPlayers && maxTarget >= 1;
-    const canStart = gameMode === 'X01' ? canStartX01 : canStartATC;
+    const canStart = canStartPlayers && startScore >= 2;
 
     const onStart = () => {
         if (!canStartPlayers) {
@@ -104,27 +97,17 @@ export default function NewMatchScreen({ navigation }: Props) {
             return;
         }
 
-        if (gameMode === 'X01') {
-            if (startScore < 2) {
-                showAlert('Invalid start score', 'Start score must be 2 or higher (typically 301/501/701).');
-                return;
-            }
-
-            const legs = formatType === 'single' ? 1 : bestOfNormalized;
-
-            startMatch({
-                playerIds: selectedPlayerIds,
-                startScore,
-                bestOfLegs: legs,
-                visitCompletionPolicy,
-            });
-
-            navigation.navigate('Scoreboard');
+        if (startScore < 2) {
+            showAlert('Invalid start score', 'Start score must be 2 or higher (typically 301/501/701).');
             return;
         }
-
-        startAroundTheClock(selectedPlayerIds, maxTarget >= 1 ? maxTarget : 20);
-        navigation.navigate('AroundTheClock');
+        startMatch({
+            playerIds: selectedPlayerIds,
+            startScore,
+            bestOfLegs: formatType === 'single' ? 1 : bestOfNormalized,
+            visitCompletionPolicy,
+        });
+        navigation.navigate('Scoreboard');
     };
 
     const playerLabel = (id: string) => {
@@ -168,18 +151,17 @@ export default function NewMatchScreen({ navigation }: Props) {
 
     // Mode selection card (no ✅ emojis; selection shown via border/background)
     const ModeCard = ({
-                          value,
+                          selected = false,
                           title,
                           subtitle,
                       }: {
-        value: GameModeUI;
+        selected?: boolean;
         title: string;
         subtitle: string;
     }) => {
-        const selected = gameMode === value;
         return (
             <Pressable
-                onPress={() => setGameMode(value)}
+                onPress={selected ? undefined : () => navigation.navigate('PracticeArena')}
                 style={({ pressed }) => [
                     styles.modeCard,
                     selected && { borderColor: theme.accent, backgroundColor: theme.selectedSurface },
@@ -241,8 +223,8 @@ export default function NewMatchScreen({ navigation }: Props) {
 
                     <Section title="Game mode">
                         <View style={{ flexDirection: 'row', gap: 10 }}>
-                            <ModeCard value="X01" title="X01" subtitle="301 / 501 / 701 match" />
-                            <ModeCard value="AROUND_THE_CLOCK" title="Around the Clock" subtitle="Practice mode" />
+                            <ModeCard selected title="X01" subtitle="301 / 501 / 701 match" />
+                            <ModeCard title="Around the Clock" subtitle="Practice Arena" />
                         </View>
                     </Section>
 
@@ -326,7 +308,7 @@ export default function NewMatchScreen({ navigation }: Props) {
                         )}
                     </Section>
 
-                    {gameMode === 'X01' && (
+                    {(
                         <>
                             <Section title="Start score">
                                 <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
@@ -390,30 +372,12 @@ export default function NewMatchScreen({ navigation }: Props) {
                         </>
                     )}
 
-                    {gameMode === 'AROUND_THE_CLOCK' && (
-                        <Section title="Practice settings">
-                            <Text style={styles.helpText}>Max target (usually 20)</Text>
-
-                            <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
-                                <Pill label="20" selected={maxTarget === 20} onPress={() => setMaxTarget(20)} />
-                                <Pill label="25" selected={maxTarget === 25} onPress={() => setMaxTarget(25)} />
-                            </View>
-
-                            <Text style={styles.helpText}>Custom max target</Text>
-                            <TextInput
-                                value={String(maxTarget)}
-                                onChangeText={(t) => setMaxTarget(Number(t.replace(/[^0-9]/g, '')) || 20)}
-                                keyboardType="number-pad"
-                                style={styles.input}
-                            />
-                        </Section>
-                    )}
                 </ScrollView>
 
                 {/* Non-scrolling footer reserves its actual height, including wrapped hints. */}
                 <View style={styles.footer}>
                     <Button
-                        label={gameMode === 'X01' ? 'Start X01' : 'Start Practice'}
+                        label="Start X01"
                         onPress={onStart}
                         variant="blue"
                         disabled={!canStart}

@@ -19,6 +19,11 @@ import PlayerStatsScreen from '../screens/PlayerStatsScreen';
 import HistoryScreen from '../screens/HistoryScreen';
 import MatchDetailScreen from '../screens/MatchDetailScreen';
 import LegDetailScreen from '../screens/LegDetailScreen';
+import PracticeArenaScreen, { PracticeSetupScreen } from '../screens/PracticeArenaScreen';
+import PracticeLiveScreen from '../screens/PracticeLiveScreen';
+import PracticeResultsScreen from '../screens/PracticeResultsScreen';
+import PracticePreferencesScreen from '../screens/PracticePreferencesScreen';
+import type { PracticeInput } from '../store/practicePreferencesStore';
 
 export type RootStackParamList = {
     Home: undefined;
@@ -29,12 +34,17 @@ export type RootStackParamList = {
     AroundTheClock: undefined;
     AroundTheClockSummary: undefined;
     AroundTheClockDetail: { sessionId: string };
+    PracticeArena: undefined;
+    PracticeSetup: undefined;
+    PracticeLive: { sessionId: string; input?: PracticeInput };
+    PracticePreferences: undefined;
+    PracticeResults: { sessionId: string; review?: true };
 
     Players: undefined;
     PlayerForm: { playerId?: string } | undefined;
     PlayerStats: { playerId: string };
 
-    History: undefined;
+    History: { mode?: 'PRACTICE' } | undefined;
     MatchDetail: { matchId: string };
     LegDetail: { matchId: string; legId: string };
 };
@@ -64,6 +74,11 @@ export default function RootNavigator() {
                         options={{ title: 'Dartboard Playground' }} />
                 )}
                 <Stack.Screen name="NewMatch" component={NewMatchScreen} options={{ title: 'New Game' }} />
+                <Stack.Screen name="PracticeArena" component={PracticeArenaScreen} options={{ title: 'Practice' }} />
+                <Stack.Screen name="PracticeSetup" component={PracticeSetupScreen} options={{ title: 'Practice setup' }} />
+                <Stack.Screen name="PracticeLive" component={PracticeLiveScreen} options={{ title: 'Around the Clock' }} />
+                <Stack.Screen name="PracticeResults" component={PracticeResultsScreen} options={{ title: 'Practice results' }} />
+                <Stack.Screen name="PracticePreferences" component={PracticePreferencesScreen} options={{ title: 'Practice Preferences' }} />
                 <Stack.Screen name="Players" component={PlayersScreen} options={{ title: 'Players' }} />
                 <Stack.Screen name="PlayerForm" component={PlayerFormScreen} options={{ title: 'Player' }} />
                 <Stack.Screen name="PlayerStats" component={PlayerStatsScreen} options={{ title: 'Player Stats' }} />

@@ -36,12 +36,22 @@ The Windows host has Chrome and a previously installed portable Node 24 runtime 
 
 ## SDK 54 patch
 
+- Checkpoint `d68df5efe4f7b8da591ef8c84986df2dd7120f79` was pushed and matched the live origin migration ref.
 - Used `expo install expo@~54.0.38 --fix` to align the patch. The other direct dependencies stayed at their baseline versions. The lockfile captures the updated Expo toolchain and its transitive resolutions.
 - `npm ci --no-audit` reproduced the lockfile with Node 24.16.0 and npm 10.9.2. Tests passed 184/184. TypeScript, Git whitespace, dependency-tree resolution, Expo config and `expo install --check` passed. Expo Doctor passed 18/18. Metro rebuilt a file-map cache written under Node 22 after the test runtime moved to Node 24.
 - Expo Web returned HTTP 200 for the page and development bundle. Production export generated the same web JavaScript as the baseline and new Hermes bytecode for both Android and iOS.
 - X01 passed all 12 matches and ledger comparisons. Historical fixtures, recommendations and all four Practice sessions passed with zero uncaught browser exceptions. Both layout audits covered all 16 combinations. Of 273 captures, 263 matched byte for byte. Side-by-side review of the remaining captures found no change in layout or dartboard geometry.
 - Both npm audits reported 34 affected packages (1 low, 20 moderate, 12 high, 1 critical). The `cross-spawn` and `tar` critical findings cleared. The remaining critical path was `react-native → react-devtools-core → shell-quote`, which is used by development tooling. `react-devtools-core` accepts a fixed `shell-quote` 1.x release, so recheck the lockfile resolution with SDK 55.
 
+## SDK 55
+
+- Expo 54.0.38 → 55.0.32. Expo aligned React Native to 0.83.10, React and React DOM to 19.2.0, Expo Metro Runtime to 55.0.12, SQLite to 55.0.20, Status Bar to 55.0.6, Screens to 4.23.0, SVG to 15.15.3 and React types to 19.2.18. The full clean install passed.
+- Removed `newArchEnabled` from `app.json` after Expo made the New Architecture mandatory. Expo Doctor also rejected `android.edgeToEdgeEnabled`; removing the obsolete flag preserves Android's default edge-to-edge behavior. Expo Doctor then passed 20/20 checks.
+- Updated the transitive `shell-quote` resolution to 1.12.0 within `react-devtools-core`'s existing range. The audit count fell to 29 (1 low, 17 moderate, 11 high, zero critical).
+- Captured 690 legacy advice and typed recommendation outputs from the SDK 54 checkpoint and independently enumerated 510 checkout reachability cases. Each subsequent checkpoint compares against both sets in addition to running the checked-in tests.
+- Metro reached and served Expo Web despite an optional React Native DevTools download warning. The first invocation lacked permission for the default DotSlash cache. A temporary cache let the fetch run, and the debugger used its bundled fallback after the remote download failed.
+- The corrected config passed the complete rerun. All 184 tests, TypeScript, compatibility and resolution, the four browser modes, and web plus Android and iOS production exports passed. Both layout audits covered all 16 combinations and reported zero uncaught browser exceptions. The visual comparison found 264 byte-identical captures and nine captures with up to 1.435% of pixels changed. Side-by-side inspection showed equivalent controls, dartboard geometry and layout.
+
 ## Resume point
 
-SDK 54.0.38 passed the gate. Use the SDK 55 release instructions next. Verify each stage before committing or moving to the next SDK. Keep browser reports, screenshots, temporary Chrome profiles and Expo exports under the temporary directory.
+SDK 55.0.32 passed the gate. Read the SDK 56 notes and align that major next. Verify each stage before committing or moving to the next SDK. Browser reports, screenshots, temporary Chrome profiles and Expo exports are under the temporary directory in `DartsTracker-expo-modernisation-v2`.

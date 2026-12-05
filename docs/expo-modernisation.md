@@ -32,7 +32,9 @@ The project uses the Expo app config and a TypeScript registration entry point, 
 
 ## Local verification environment
 
-The Windows host has Chrome and a previously installed portable Node 24 runtime for the browser harness. PowerShell's script policy requires the Windows `.cmd` launchers for npm and npx. No local JDK, `adb`, Android SDK or Xcode was found in the inspected locations. Record production bundles and native application builds independently.
+The Windows host has Chrome and a previously installed portable Node 24 runtime for the browser harness. SDKs 54 and 55 require Node 20.19.x or later, SDK 56 raises that floor to 20.19.4, and SDKs 57 and 58 require 22.13.x or later on the Node 22 line. Both installed runtimes satisfy the migration path. [SDK 55 runtime matrix](https://docs.expo.dev/versions/v55.0.0/) · [SDK 56 release notes](https://expo.dev/changelog/sdk-56) · [SDK 58 runtime matrix](https://docs.expo.dev/versions/latest/)
+
+PowerShell's script policy requires the Windows `.cmd` launchers for npm and npx. In the sandbox, Git warned about an unreadable global ignore file, and some Metro workers reported `NO_COLOR` taking lower priority than `FORCE_COLOR`. The checks continued. No local JDK, `adb`, Android SDK or Xcode was found in the inspected locations. Record production bundles and native application builds independently.
 
 ## SDK 54 patch
 
@@ -55,6 +57,7 @@ The Windows host has Chrome and a previously installed portable Node 24 runtime 
 
 ## SDK 56
 
+- Checkpoint `049f9909fdeadcc4b258c295b5e40b6d37a9cff9` was pushed and matched the live origin migration ref.
 - Expo 55.0.32 → 56.0.24. The main alignment was React Native 0.85.3, React and React DOM 19.2.3, TypeScript 6.0.3, Metro Runtime 56.0.21, SQLite 56.0.6, Status Bar 56.0.4, Screens 4.26.2, Safe Area Context 5.7.0 and SVG 15.15.4.
 - TypeScript 6 rejects the old `Node` resolver. The engine test config now uses `Bundler` resolution with CommonJS output, matching Expo's resolution for app imports and preserving the existing Node tests. React Native 0.85 removed `StyleSheet.absoluteFillObject`. The Practice performance ring now uses `StyleSheet.absoluteFill` for the same positioning. Expo's Babel preset enables the `import.meta` transform by default.
 - Expo Doctor rejected the legacy `splash` field. Moved the same image, white background and `contain` behavior to `expo-splash-screen@56.0.16`, with its full-screen compatibility setting for the existing iOS storyboard. Expo install added the `expo-status-bar` config plugin. Native launch appearance needs a device check.
@@ -62,6 +65,13 @@ The Windows host has Chrome and a previously installed portable Node 24 runtime 
 - The complete rerun passed clean install, 184 tests, TypeScript, dependency checks, Expo Doctor (22/22), all four Chrome audits and all three production bundles. There were zero uncaught browser exceptions. Visual review found 266 of 273 captures byte-identical, with at most 1.435% of pixels changed in the others. The early Practice Arena image capture preceded the back icon load. A fresh-profile probe verified that the icon decoded, rendered and returned to Home when pressed.
 - Full and production audits reported 14 affected packages (1 low, 5 moderate, 8 high, zero critical).
 
+## SDK 57
+
+- Expo 56.0.24 → 57.0.34, React Native 0.85.3 → 0.86.3, Metro Runtime 56.0.21 → 57.0.19, SQLite 56.0.6 → 57.0.7, Status Bar 56.0.4 → 57.0.1 and Splash Screen 56.0.16 → 57.0.12. React and TypeScript stayed at 19.2.3 and 6.0.3.
+- React Native now resolves the fixed `hermes-compiler@250829098.0.17`. Removed the SDK 56-only compiler override, `expo-build-properties` plugin and dependency, and custom Babel config. Expo's default Babel preset handles `import.meta` and Hermes V1.
+- A clean install reproduced the lockfile. All 184 tests, TypeScript, dependency and Expo configuration checks, and Expo Doctor (21/21) passed. Web export and Android and iOS Hermes V1 bytecode passed. All four browser modes passed with zero uncaught exceptions. Both layout audits covered all 16 combinations. Of 273 images, 262 matched byte for byte, and the remaining side-by-side comparisons preserved the baseline layouts and geometry.
+- Both npm audits reported 11 affected packages (1 low, 5 moderate, 5 high, zero critical).
+
 ## Resume point
 
-SDK 56.0.24 passed the gate. Remove its temporary Hermes configuration while aligning SDK 57. Verify each stage before committing or moving to the next SDK. Browser reports, screenshots, temporary Chrome profiles and Expo exports are under the temporary directory in `DartsTracker-expo-modernisation-v2`.
+SDK 57.0.34 passed the gate. Align the stable SDK 58 release and finish the complete verification and security review. Browser reports, screenshots, temporary Chrome profiles and Expo exports are under the temporary directory in `DartsTracker-expo-modernisation-v2`.

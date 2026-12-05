@@ -155,7 +155,7 @@ const styles = StyleSheet.create({
     summary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', borderRadius: 12, padding: 9, gap: 10 },
     ringBlock: { flexBasis: 102, alignItems: 'center', gap: 3 },
     ring: { width: 88, height: 88 },
-    ringValue: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+    ringValue: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
     rate: { fontSize: 17, fontWeight: '800' },
     summaryCopy: { flexGrow: 1, flexBasis: 104, gap: 3 },
     metricValue: { fontSize: 26, fontWeight: '800' },

@@ -45,6 +45,7 @@ The Windows host has Chrome and a previously installed portable Node 24 runtime 
 
 ## SDK 55
 
+- Checkpoint `67142bb1ab3bb35c9de7d948e7f18a28a24c7f73` was pushed and matched the live origin migration ref.
 - Expo 54.0.38 → 55.0.32. Expo aligned React Native to 0.83.10, React and React DOM to 19.2.0, Expo Metro Runtime to 55.0.12, SQLite to 55.0.20, Status Bar to 55.0.6, Screens to 4.23.0, SVG to 15.15.3 and React types to 19.2.18. The full clean install passed.
 - Removed `newArchEnabled` from `app.json` after Expo made the New Architecture mandatory. Expo Doctor also rejected `android.edgeToEdgeEnabled`; removing the obsolete flag preserves Android's default edge-to-edge behavior. Expo Doctor then passed 20/20 checks.
 - Updated the transitive `shell-quote` resolution to 1.12.0 within `react-devtools-core`'s existing range. The audit count fell to 29 (1 low, 17 moderate, 11 high, zero critical).
@@ -52,6 +53,15 @@ The Windows host has Chrome and a previously installed portable Node 24 runtime 
 - Metro reached and served Expo Web despite an optional React Native DevTools download warning. The first invocation lacked permission for the default DotSlash cache. A temporary cache let the fetch run, and the debugger used its bundled fallback after the remote download failed.
 - The corrected config passed the complete rerun. All 184 tests, TypeScript, compatibility and resolution, the four browser modes, and web plus Android and iOS production exports passed. Both layout audits covered all 16 combinations and reported zero uncaught browser exceptions. The visual comparison found 264 byte-identical captures and nine captures with up to 1.435% of pixels changed. Side-by-side inspection showed equivalent controls, dartboard geometry and layout.
 
+## SDK 56
+
+- Expo 55.0.32 → 56.0.24. The main alignment was React Native 0.85.3, React and React DOM 19.2.3, TypeScript 6.0.3, Metro Runtime 56.0.21, SQLite 56.0.6, Status Bar 56.0.4, Screens 4.26.2, Safe Area Context 5.7.0 and SVG 15.15.4.
+- TypeScript 6 rejects the old `Node` resolver. The engine test config now uses `Bundler` resolution with CommonJS output, matching Expo's resolution for app imports and preserving the existing Node tests. React Native 0.85 removed `StyleSheet.absoluteFillObject`. The Practice performance ring now uses `StyleSheet.absoluteFill` for the same positioning. Expo's Babel preset enables the `import.meta` transform by default.
+- Expo Doctor rejected the legacy `splash` field. Moved the same image, white background and `contain` behavior to `expo-splash-screen@56.0.16`, with its full-screen compatibility setting for the existing iOS storyboard. Expo install added the `expo-status-bar` config plugin. Native launch appearance needs a device check.
+- Expo Doctor flagged Hermes V1 `250829098.0.10`. Opted out for SDK 56 using `expo-build-properties@56.0.27` with its required source-build setting and a React Native-scoped `hermes-compiler@0.15.0` override. Expo config introspection confirmed the legacy Hermes selection in the generated settings for both platforms. Expo's default Babel transform left private class fields that the legacy compiler rejected. The SDK 56 Babel config selects Expo's `hermes-v0` profile for native bundles. Remove the temporary build plugin, compiler override and Babel profile when upgrading to the fixed SDK 57 Hermes release.
+- The complete rerun passed clean install, 184 tests, TypeScript, dependency checks, Expo Doctor (22/22), all four Chrome audits and all three production bundles. There were zero uncaught browser exceptions. Visual review found 266 of 273 captures byte-identical, with at most 1.435% of pixels changed in the others. The early Practice Arena image capture preceded the back icon load. A fresh-profile probe verified that the icon decoded, rendered and returned to Home when pressed.
+- Full and production audits reported 14 affected packages (1 low, 5 moderate, 8 high, zero critical).
+
 ## Resume point
 
-SDK 55.0.32 passed the gate. Read the SDK 56 notes and align that major next. Verify each stage before committing or moving to the next SDK. Browser reports, screenshots, temporary Chrome profiles and Expo exports are under the temporary directory in `DartsTracker-expo-modernisation-v2`.
+SDK 56.0.24 passed the gate. Remove its temporary Hermes configuration while aligning SDK 57. Verify each stage before committing or moving to the next SDK. Browser reports, screenshots, temporary Chrome profiles and Expo exports are under the temporary directory in `DartsTracker-expo-modernisation-v2`.

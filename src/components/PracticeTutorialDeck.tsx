@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import type { KeyDownEvent, ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { focusPracticeAction, PracticeDialog, practiceStyles } from './PracticePresentation';
 import { moveTutorialSlide, tutorialSwipe } from './tutorialNavigation';
@@ -83,7 +84,7 @@ export default function PracticeTutorialDeck({ title, slides, dismiss }: {
     const [contentHeight, setContentHeight] = useState(0);
     const scrolls = contentHeight > bodyHeight + 1;
     const close = useRef<React.ElementRef<typeof Pressable>>(null);
-    const content = useRef<ScrollView>(null);
+    const content = useRef<ScrollViewInstance>(null);
     const move = useCallback((step: -1 | 1) => {
         setPosition(previous => {
             const next = moveTutorialSlide(previous.index, step, slides.length);
@@ -99,11 +100,12 @@ export default function PracticeTutorialDeck({ title, slides, dismiss }: {
         },
     }), [move]);
     const keyboard = Platform.OS === 'web' ? {
-        onKeyDown: (event: React.KeyboardEvent) => {
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
-            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        onKeyDown: (event: KeyDownEvent) => {
+            const { altKey, ctrlKey, metaKey, shiftKey, repeat, key } = event.nativeEvent;
+            if (altKey || ctrlKey || metaKey || shiftKey || repeat) return;
+            if (key === 'ArrowLeft' || key === 'ArrowRight') {
                 event.preventDefault();
-                move(event.key === 'ArrowLeft' ? -1 : 1);
+                move(key === 'ArrowLeft' ? -1 : 1);
             }
         },
     } : {};

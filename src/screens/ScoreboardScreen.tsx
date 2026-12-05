@@ -4,7 +4,7 @@ import type { ThemeTokens } from '../theme/themes';
 import Text from '../theme/ThemedText';
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Platform, View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
-import type { GestureResponderEvent, PressableProps } from 'react-native';
+import type { GestureResponderEvent, KeyDownEvent, PressableProps } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -199,11 +199,12 @@ export default function ScoreboardScreen({ navigation }: Props) {
 
     const toggleHighlight = () => setHighlightTarget(value => !value);
     const guideKeyboard = Platform.OS === 'web' ? {
-        onKeyDown: (event: React.KeyboardEvent) => {
+        onKeyDown: (event: KeyDownEvent) => {
+            const { key, repeat } = event.nativeEvent;
             // React Native Web handles Enter on Pressable, but skips Space for switch roles.
-            if (event.key !== ' ') return;
+            if (key !== ' ') return;
             event.preventDefault();
-            if (!event.repeat) toggleHighlight();
+            if (!repeat) toggleHighlight();
         },
     } : {};
 

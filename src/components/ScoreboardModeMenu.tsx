@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { AccessibilityInfo, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import type { KeyDownEvent } from 'react-native';
 import type { DartboardInputMode } from '../engine/dartboardSelection';
 import { useAppTheme } from '../theme/useAppTheme';
 import Text from '../theme/ThemedText';
@@ -40,7 +41,7 @@ export default function ScoreboardModeMenu({ mode, onChange }: {
             </Pressable>
             {open && (
                 <Modal transparent animationType="none" onRequestClose={dismiss}
-                    onShow={() => requestAnimationFrame(() => focusChoice(current))}>
+                    onShow={() => { requestAnimationFrame(() => focusChoice(current)); }}>
                     <View style={styles.backdrop}>
                         <Pressable accessible={false} aria-hidden importantForAccessibility="no"
                             tabIndex={-1} onPress={dismiss} style={StyleSheet.absoluteFill} />
@@ -50,20 +51,21 @@ export default function ScoreboardModeMenu({ mode, onChange }: {
                             {modes.map((option, index) => {
                                 const checked = option.id === mode;
                                 const keyboard = Platform.OS === 'web' ? {
-                                    onKeyDown: (event: React.KeyboardEvent) => {
-                                        if (event.key === ' ' || event.key === 'Enter') {
+                                    onKeyDown: (event: KeyDownEvent) => {
+                                        const { key, repeat } = event.nativeEvent;
+                                        if (key === ' ' || key === 'Enter') {
                                             // Pressable handles Enter. Supply Space for the radio role.
-                                            if (event.key === ' ') {
+                                            if (key === ' ') {
                                                 event.preventDefault();
-                                                if (!event.repeat) {
+                                                if (!repeat) {
                                                     dismiss();
                                                     onChange(option.id);
                                                 }
                                             }
                                             return;
                                         }
-                                        const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1
-                                            : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
+                                        const step = key === 'ArrowDown' || key === 'ArrowRight' ? 1
+                                            : key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 0;
                                         if (step) {
                                             event.preventDefault();
                                             focusChoice((index + modes.length + step) % modes.length);

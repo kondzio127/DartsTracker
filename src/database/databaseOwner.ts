@@ -1,35 +1,69 @@
 import { migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
+import { runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
 
 export type SqlValue = string | number | null | Uint8Array;
 export type SqlParams = SqlValue[];
 export type SqlRow = Record<string, unknown>;
 export interface RunResult { changes: number; lastInsertRowId: number }
 interface SqlStatement { readonly sql: string; readonly params?: readonly SqlValue[] }
-export interface RunRequest extends SqlStatement { readonly kind: 'run' }
-export interface FirstRequest extends SqlStatement { readonly kind: 'first' }
-export interface AllRequest extends SqlStatement { readonly kind: 'all' }
+interface UnguardedStatement extends SqlStatement { readonly expectedChanges?: never }
+export interface RunRequest extends UnguardedStatement { readonly kind: 'run' }
+export interface FirstRequest extends UnguardedStatement { readonly kind: 'first' }
+export interface AllRequest extends UnguardedStatement { readonly kind: 'all' }
+export interface GuardedRunRequest extends SqlStatement { readonly kind: 'run'; readonly expectedChanges: number }
 export type StatementRequest = RunRequest | FirstRequest | AllRequest;
-export type StatementResult<Request extends StatementRequest, Row = SqlRow> =
-    Request extends RunRequest ? RunResult : Request extends FirstRequest ? Row | null : Row[];
-export type BatchResults<Requests extends readonly StatementRequest[]> = {
+export type TransactionRequest = StatementRequest | GuardedRunRequest;
+export type StatementResult<Request extends TransactionRequest, Row = SqlRow> =
+    Request extends RunRequest | GuardedRunRequest ? RunResult : Request extends FirstRequest ? Row | null : Row[];
+export type BatchResults<Requests extends readonly TransactionRequest[]> = {
     -readonly [Index in keyof Requests]: StatementResult<Requests[Index]>;
 };
 type QueryResult<Row> = RunResult | Row | null | Row[];
+interface QueuedStatement extends SqlStatement {
+    readonly kind: TransactionRequest['kind'];
+    readonly expectedChanges?: number;
+}
+
+export class AffectedRowCountError extends Error {
+    constructor(readonly statementIndex: number, readonly expected: number, readonly actual: number) {
+        super(`Statement ${statementIndex} expected ${expected} affected rows but changed ${actual}`);
+        this.name = 'AffectedRowCountError';
+    }
+}
 
 /** Validate and snapshot before queueing: callbacks are never invoked or queued. */
-function snapshotRequest(request: StatementRequest): StatementRequest {
+function snapshotRequest(request: TransactionRequest, inTransaction: boolean): QueuedStatement {
     if (typeof request === 'function') throw new TypeError('Database callbacks are not supported; pass a statement request');
-    if (!request || typeof request !== 'object' || !['run', 'first', 'all'].includes(request.kind)
-        || typeof request.sql !== 'string' || !request.sql.trim()) {
+    if (!request || typeof request !== 'object') throw new TypeError('Expected a SQL statement request');
+    const { kind, sql, params: inputParams, expectedChanges } = request;
+    if (!['run', 'first', 'all'].includes(kind) || typeof sql !== 'string' || !sql.trim()) {
         throw new TypeError('Expected a run, first or all SQL statement request');
     }
-    if (request.params !== undefined && !Array.isArray(request.params)) throw new TypeError('Statement params must be an array');
-    const params = Array.from(request.params ?? [], value => {
-        if (value instanceof Uint8Array) return value.slice();
+    // Both adapters prepare the first statement. Skip SQLite's leading comments and empty statements.
+    const verb = sql.replace(/^(?:[\s;]|--[^\n]*|\/\*[\s\S]*?\*\/)*/, '').match(/^[a-z]+/i)?.[0].toUpperCase();
+    if (verb && ['BEGIN', 'COMMIT', 'END', 'ROLLBACK', 'SAVEPOINT', 'RELEASE'].includes(verb)) {
+        throw new TypeError('SQL transaction control is reserved for the database owner');
+    }
+    if ('expectedChanges' in request) {
+        if (!inTransaction || kind !== 'run' || !verb || !['INSERT', 'UPDATE', 'DELETE', 'REPLACE'].includes(verb)) {
+            throw new TypeError('expectedChanges requires a direct INSERT, UPDATE, DELETE or REPLACE run in a transaction batch');
+        }
+        // Expo reports changes after one sqlite3_step, which can stop at a RETURNING row.
+        const tokens = sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60(?:[^\x60]|\x60\x60)*\x60|\[[^\]]*\]|[a-z_][a-z0-9_$]*/gi);
+        if (tokens?.some(token => token.toUpperCase() === 'RETURNING')) {
+            throw new TypeError('expectedChanges does not support RETURNING');
+        }
+        if (typeof expectedChanges !== 'number' || !Number.isSafeInteger(expectedChanges) || expectedChanges < 0) {
+            throw new TypeError('expectedChanges must be a nonnegative safe integer');
+        }
+    }
+    if (inputParams !== undefined && !Array.isArray(inputParams)) throw new TypeError('Statement params must be an array');
+    const params = Array.from(inputParams ?? [], value => {
+        if (value instanceof Uint8Array) return new Uint8Array(value);
         if (value === null || typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) return value;
         throw new TypeError('SQL parameters must be strings, finite numbers, null or Uint8Array');
     });
-    return { kind: request.kind, sql: request.sql, params };
+    return { kind, sql, params, expectedChanges };
 }
 
 /** Internal adapter seam; production callers use database.ts, never the connection. */
@@ -38,7 +72,7 @@ export interface DatabaseConnection {
     runAsync(sql: string, params: SqlParams): Promise<{ changes: number; lastInsertRowId: number }>;
     getFirstAsync<T>(sql: string, params?: SqlParams): Promise<T | null>;
     getAllAsync<T>(sql: string, params?: SqlParams): Promise<T[]>;
-    withTransactionAsync(task: () => Promise<void>): Promise<void>;
+    isInTransactionAsync(): Promise<boolean>;
     closeAsync(): Promise<void>;
 }
 
@@ -47,11 +81,20 @@ export const BUSY_TIMEOUT_MS = 3000;
 /** One owner per file. No connection or transaction-control methods escape this closure. */
 export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, definitions: readonly Migration[] = migrations) {
     let initialization: Promise<DatabaseConnection> | undefined;
+    let connectionToClose: DatabaseConnection | undefined;
     let queue: Promise<unknown> = Promise.resolve();
+
+    async function closeQuarantinedConnection(): Promise<void> {
+        if (!connectionToClose) return;
+        await connectionToClose.closeAsync();
+        connectionToClose = undefined;
+    }
 
     function connection(): Promise<DatabaseConnection> {
         if (!initialization) {
             initialization = (async () => {
+                // Never execute against a connection whose transaction state is unknown.
+                await closeQuarantinedConnection();
                 const db = await open();
                 try {
                     // Inspect first: do not configure or migrate an unsupported newer database.
@@ -70,8 +113,8 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     await migrateDatabase(db, definitions);
                     return db;
                 } catch (error) {
-                    // Preserve the original error; never delete or recreate the database file.
-                    await db.closeAsync().catch(() => undefined);
+                    connectionToClose = db;
+                    await closeQuarantinedConnection().catch(() => undefined);
                     throw error;
                 }
             })().catch(error => { initialization = undefined; throw error; });
@@ -85,10 +128,16 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         return result;
     }
 
-    function execute<Row>(db: DatabaseConnection, request: StatementRequest): Promise<QueryResult<Row>> {
+    async function execute<Row>(db: DatabaseConnection, request: QueuedStatement, index: number): Promise<QueryResult<Row>> {
         const params = Array.from(request.params ?? []);
         switch (request.kind) {
-            case 'run': return db.runAsync(request.sql, params);
+            case 'run': {
+                const result = await db.runAsync(request.sql, params);
+                if (request.expectedChanges !== undefined && result.changes !== request.expectedChanges) {
+                    throw new AffectedRowCountError(index, request.expectedChanges, result.changes);
+                }
+                return result;
+            }
             case 'first': return db.getFirstAsync<Row>(request.sql, params);
             case 'all': return db.getAllAsync<Row>(request.sql, params);
         }
@@ -99,28 +148,39 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
     function query<Row = SqlRow>(request: AllRequest): Promise<Row[]>;
     function query<Row = SqlRow>(request: StatementRequest): Promise<QueryResult<Row>>;
     function query<Row = SqlRow>(request: StatementRequest): Promise<QueryResult<Row>> {
-        const statement = snapshotRequest(request);
-        return enqueue(async () => execute<Row>(await connection(), statement));
+        const statement = snapshotRequest(request, false);
+        return enqueue(async () => execute<Row>(await connection(), statement, 0));
     }
 
-    function transaction<const Requests extends readonly StatementRequest[]>(requests: Requests): Promise<BatchResults<Requests>> {
+    function transaction<const Requests extends readonly TransactionRequest[]>(requests: Requests): Promise<BatchResults<Requests>> {
         if (typeof requests === 'function') throw new TypeError('Database callbacks are not supported; pass an array of statement requests');
         if (!Array.isArray(requests)) throw new TypeError('Transaction requires an array of statement requests');
         // Validate the entire batch before opening a connection or starting a transaction.
-        const statements = Array.from(requests, snapshotRequest);
+        const statements = Array.from(requests, request => snapshotRequest(request, true));
         return enqueue(async () => {
             const db = await connection();
             const results: QueryResult<SqlRow>[] = [];
-            await db.withTransactionAsync(async () => {
-                for (const statement of statements) results.push(await execute<SqlRow>(db, statement));
-            });
+            try {
+                await runTransaction(db, async () => {
+                    for (const [index, statement] of statements.entries()) {
+                        results.push(await execute<SqlRow>(db, statement, index));
+                    }
+                });
+            } catch (error) {
+                if (error instanceof TransactionOutcomeUnknownError) {
+                    connectionToClose = db;
+                    initialization = undefined;
+                    await closeQuarantinedConnection().catch(() => undefined);
+                }
+                throw error;
+            }
             // Each result has the same index and kind as its validated request.
             return results as BatchResults<Requests>;
         });
     }
 
     return {
-        initialize: async (): Promise<void> => { await connection(); },
+        initialize: (): Promise<void> => enqueue(async () => { await connection(); }),
         query,
         transaction,
     };

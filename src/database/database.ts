@@ -1,7 +1,9 @@
 import { openDatabaseAsync } from 'expo-sqlite';
 import { Platform } from 'react-native';
 import { createDatabaseOwner, SqlParams } from './databaseOwner';
-export type { StatementRequest, RunRequest, FirstRequest, AllRequest, RunResult, StatementResult, BatchResults, SqlRow, SqlParams, SqlValue } from './databaseOwner';
+export { AffectedRowCountError } from './databaseOwner';
+export { TransactionOutcomeUnknownError } from './transactionBoundary';
+export type { StatementRequest, TransactionRequest, GuardedRunRequest, RunRequest, FirstRequest, AllRequest, RunResult, StatementResult, BatchResults, SqlRow, SqlParams, SqlValue } from './databaseOwner';
 
 export const DATABASE_NAME = 'darts-tracker.db';
 const owner = createDatabaseOwner(async () => {
@@ -13,7 +15,7 @@ const owner = createDatabaseOwner(async () => {
         runAsync: (sql, params) => db.runAsync(sql, params),
         getFirstAsync: <T>(sql: string, params: SqlParams = []) => db.getFirstAsync<T>(sql, params),
         getAllAsync: <T>(sql: string, params: SqlParams = []) => db.getAllAsync<T>(sql, params),
-        withTransactionAsync: task => db.withTransactionAsync(task),
+        isInTransactionAsync: () => db.isInTransactionAsync(),
         closeAsync: () => db.closeAsync(),
     };
 });

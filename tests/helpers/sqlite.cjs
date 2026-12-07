@@ -24,11 +24,7 @@ function fixture(t) {
       },
       getFirstAsync: async (sql, params = []) => native.prepare(sql).get(...params) ?? null,
       getAllAsync: async (sql, params = []) => native.prepare(sql).all(...params),
-      withTransactionAsync: async task => {
-        native.exec('BEGIN');
-        try { await task(); native.exec('COMMIT'); }
-        catch (error) { native.exec('ROLLBACK'); throw error; }
-      },
+      isInTransactionAsync: async () => native.isTransaction,
       closeAsync: async () => { native.close(); adapter.closed = true; },
     };
     connections.push(adapter);

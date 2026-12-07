@@ -1,8 +1,11 @@
 import { initialSchema } from './migrations/001_initial';
+import { commandSchema } from './migrations/002_game_commands';
+import { runTransaction } from './transactionBoundary';
 
 export interface Migration { readonly version: number; readonly sql: string }
 export const migrations: readonly Migration[] = Object.freeze([
     Object.freeze({ version: 1, sql: initialSchema }),
+    Object.freeze({ version: 2, sql: commandSchema }),
 ]);
 
 /** Minimal adapter implemented by Expo in production and real SQLite in tests. */
@@ -10,7 +13,7 @@ export interface MigrationDatabase {
     execAsync(sql: string): Promise<void>;
     getFirstAsync<T>(sql: string): Promise<T | null>;
     getAllAsync<T>(sql: string): Promise<T[]>;
-    withTransactionAsync(task: () => Promise<void>): Promise<void>;
+    isInTransactionAsync(): Promise<boolean>;
 }
 
 export async function readSchemaVersion(db: MigrationDatabase): Promise<number> {
@@ -32,7 +35,7 @@ export async function migrateDatabase(db: MigrationDatabase, definitions = migra
     const current = await readSchemaVersion(db);
     if (current > latest) throw new Error(`Database version ${current} is newer than supported version ${latest}`);
     if (current === latest) return;
-    await db.withTransactionAsync(async () => {
+    await runTransaction(db, async () => {
         for (const migration of definitions) {
             if (migration.version <= current) continue;
             await db.execAsync(migration.sql);

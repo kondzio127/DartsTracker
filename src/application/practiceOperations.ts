@@ -1,5 +1,5 @@
 import { applyClockAttempt, clockTurn, isRecord, replayClock, validatePracticeObservation } from '../engine/practiceAroundTheClock';
-import type { ClockTurn, PracticeAttempt, PracticeData, PracticeObservation, PracticeSession } from '../types/practice';
+import type { ClockProgress, ClockTurn, PracticeAttempt, PracticeData, PracticeObservation, PracticeSession } from '../types/practice';
 
 const emptyPractice: PracticeData = { version: 1, history: [] };
 type PracticeView = { data?: PracticeData; writable: boolean };
@@ -53,6 +53,16 @@ export function capturePracticeInput(displayed: PracticeSession): PracticeInputC
     return turn ? { displayed, turn } : undefined;
 }
 
+/** Apply the verified current turn to a replay-derived progress value. */
+export function advancePracticeAttempt(session: Pick<PracticeSession, 'playerIds' | 'nextOrdinal'>, progress: ClockProgress,
+    turn: ClockTurn, observation: PracticeObservation) {
+    const input = validatePracticeObservation(observation);
+    if (!input || session.nextOrdinal >= Number.MAX_SAFE_INTEGER) return;
+    const attempt: PracticeAttempt = { ordinal: session.nextOrdinal, playerId: turn.playerId,
+        input: { ...input, intendedTarget: turn.target } };
+    return { attempt, progress: applyClockAttempt(session, progress, turn, input) };
+}
+
 export function recordPracticeAttempt(data: PracticeData, context: PracticeInputContext, observation: PracticeObservation, now: string) {
     const current = data.current;
     if (!current || current !== context.displayed || !isRecord(observation)) return;
@@ -60,15 +70,11 @@ export function recordPracticeAttempt(data: PracticeData, context: PracticeInput
     if (!authoritative || authoritative.turn.playerId !== context.turn.playerId
         || authoritative.turn.dartSlot !== context.turn.dartSlot
         || authoritative.turn.target.segment !== context.turn.target.segment) return;
-    const input = validatePracticeObservation(observation);
-    if (!input || current.nextOrdinal >= Number.MAX_SAFE_INTEGER) return;
-    const { turn } = authoritative;
-    const attempt: PracticeAttempt = { ordinal: current.nextOrdinal, playerId: turn.playerId, input: {
-        ...input, intendedTarget: turn.target,
-    } };
+    const advance = advancePracticeAttempt(current, replayClock(current).progress, authoritative.turn, observation);
+    if (!advance) return;
+    const { attempt, progress: { winnerPlayerId } } = advance;
     const updated = { ...current, nextOrdinal: attempt.ordinal + 1, attempts: [...current.attempts, attempt] };
-    const winnerPlayerId = applyClockAttempt(current, replayClock(current).progress, turn, input).winnerPlayerId;
-    const version = input.kind === 'reported-outcome' ? 2 : data.version;
+    const version = attempt.input.kind === 'reported-outcome' ? 2 : data.version;
     const next: PracticeData = winnerPlayerId
         ? { ...data, version, current: undefined, reviewSessionId: current.id,
             history: [...data.history, { ...updated, status: 'completed', endedAt: now, winnerPlayerId }] }

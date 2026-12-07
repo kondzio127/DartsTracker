@@ -8,7 +8,6 @@ import {
     Player,
     Match,
     AroundTheClockSession,
-    AroundTheClockPlayerResult,
     DartMultiplier,
     X01VisitCompletionPolicy,
 } from '../types/domain';
@@ -21,20 +20,19 @@ import {
     createInitialAroundTheClockState,
     applyAroundTheClockDart,
     cloneAroundTheClockState,
-    getCompletedTargetCount,
 } from '../engine/aroundTheClock';
 
 import { completeX01LegIfNeeded, createX01Match, endX01Turn, recordX01Dart, resolveVisitCompletionPolicy, X01OperationResult } from '../application/x01Operations';
 import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
 import { createX01Confirmation } from './x01Confirmation';
+import { advanceClassicTurn, buildClassicResults } from '../application/classicOperations';
 import { changePractice, readPractice, recordPracticeAttempt } from '../application/practiceOperations';
 import type { PracticeCommand, PracticeInputContext } from '../application/practiceOperations';
 import type { PracticeObservation } from '../types/practice';
 import { acknowledgePracticeWrite, getPracticeSaveStatus, trackPracticeWrite } from './practiceSaveStatus';
 
 const uuid = () => Math.random().toString(36).slice(2);
-const DARTS_PER_TURN = 3;
 const gameStorageKey = 'darts-tracker-store-v1';
 const gameStorageVersion = 4;
 const operationMetadata = () => ({ visitId: uuid(), nextLegId: uuid(), now: new Date().toISOString() });
@@ -105,25 +103,6 @@ function cloneAroundTheClockStates(
     }
 
     return cloned;
-}
-
-function buildAroundTheClockResults(
-    playerIds: string[],
-    states: Record<string, AroundTheClockState>
-): AroundTheClockPlayerResult[] {
-    return playerIds.flatMap(playerId => {
-        const state = states[playerId];
-        if (!state) return [];
-
-        return [{
-            playerId,
-            completed: state.isFinished,
-            targetReached: getCompletedTargetCount(state),
-            dartsThrown: state.dartsThrown,
-            bestStreak: state.bestStreak,
-            hitsByNumber: { ...state.hitsByNumber },
-        }];
-    });
 }
 
 interface GameState {
@@ -633,7 +612,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
                         createdAt,
                         finishedAt,
                         maxTarget: updatedPlayerState.maxTarget,
-                        results: buildAroundTheClockResults(aroundTheClockPlayerIds, nextStates),
+                        results: buildClassicResults(aroundTheClockPlayerIds, nextStates),
                     };
 
                     set({
@@ -645,23 +624,13 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
                     return;
                 }
 
-                const nextDartInTurn = aroundTheClockDartInTurn + 1;
-                if (nextDartInTurn >= DARTS_PER_TURN) {
-                    const nextIndex =
-                        (aroundTheClockCurrentPlayerIndex + 1) % aroundTheClockPlayerIds.length;
-                    set({
-                        aroundTheClockStatesByPlayer: nextStates,
-                        aroundTheClockCurrentPlayerIndex: nextIndex,
-                        aroundTheClockDartInTurn: 0,
-                        aroundTheClockUndoStack: nextUndoStack,
-                    });
-                } else {
-                    set({
-                        aroundTheClockStatesByPlayer: nextStates,
-                        aroundTheClockDartInTurn: nextDartInTurn,
-                        aroundTheClockUndoStack: nextUndoStack,
-                    });
-                }
+                const next = advanceClassicTurn(aroundTheClockCurrentPlayerIndex, aroundTheClockDartInTurn, aroundTheClockPlayerIds.length);
+                set({
+                    aroundTheClockStatesByPlayer: nextStates,
+                    aroundTheClockCurrentPlayerIndex: next.playerIndex,
+                    aroundTheClockDartInTurn: next.dartSlot,
+                    aroundTheClockUndoStack: nextUndoStack,
+                });
             },
 
             undoAroundTheClockDart: () => {

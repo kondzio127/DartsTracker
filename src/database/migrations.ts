@@ -1,6 +1,7 @@
 import { initialSchema } from './migrations/001_initial';
 import { commandSchema } from './migrations/002_game_commands';
 import { x01Schema } from './migrations/003_x01_history';
+import { practiceSchema } from './migrations/004_practice';
 import { runTransaction } from './transactionBoundary';
 
 export interface Migration { readonly version: number; readonly sql: string }
@@ -8,6 +9,7 @@ export const migrations: readonly Migration[] = Object.freeze([
     Object.freeze({ version: 1, sql: initialSchema }),
     Object.freeze({ version: 2, sql: commandSchema }),
     Object.freeze({ version: 3, sql: x01Schema }),
+    Object.freeze({ version: 4, sql: practiceSchema }),
 ]);
 
 /** Minimal adapter implemented by Expo in production and real SQLite in tests. */

@@ -39,13 +39,13 @@ export function validatePracticeObservation(value: unknown): PracticeObservation
     if (input.valid) return { kind: input.value.kind, source: input.value.source, landing: input.value.landing };
 }
 
-export function clockTurn(session: PracticeSession, progress: ClockProgress): ClockTurn | undefined {
+export function clockTurn(session: Pick<PracticeSession, 'playerIds'>, progress: ClockProgress): ClockTurn | undefined {
     if (progress.winnerPlayerId) return undefined;
     const playerId = session.playerIds[progress.playerIndex];
     return { playerId, dartSlot: progress.dartSlot, target: clockTarget(progress.completedTargets[playerId] + 1) };
 }
 
-export function applyClockAttempt(session: PracticeSession, progress: ClockProgress, turn: ClockTurn, input: PracticeObservation): ClockProgress {
+export function applyClockAttempt(session: Pick<PracticeSession, 'playerIds'>, progress: ClockProgress, turn: ClockTurn, input: PracticeObservation): ClockProgress {
     const hit = practiceOutcome(turn.target, input) === 'hit';
     const completedTargets = hit
         ? { ...progress.completedTargets, [turn.playerId]: turn.target.segment }

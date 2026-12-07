@@ -16,7 +16,7 @@ test('concurrent initialization and queries share one fully initialized connecti
   await tick();
   assert.equal(opens, 1); release();
   const results = await Promise.all(tasks);
-  assert.equal(results[2].user_version, 3);
+  assert.equal(results[2].user_version, 4);
   await owner.initialize();
   assert.equal(opens, 1);
   assert.equal((await owner.query(first('PRAGMA foreign_keys'))).foreign_keys, 1);
@@ -32,7 +32,7 @@ test('reopening preserves rows, schema and IDs without rerunning migration 001',
   const reopened = createDatabaseOwner(async () => f.open());
   await reopened.initialize();
   assert.equal((await reopened.query(first('SELECT name FROM players WHERE id=?', ['a']))).name, 'Alice');
-  assert.equal((await reopened.query(first('PRAGMA user_version'))).user_version, 3);
+  assert.equal((await reopened.query(first('PRAGMA user_version'))).user_version, 4);
 });
 
 test('legacy query/transaction callbacks and callback batch elements fail synchronously before queueing', { timeout: 5000 }, async t => {
@@ -207,7 +207,7 @@ test('migration failure closes connection and retry retains database file', { ti
   assert.equal(f.connections[0].closed, true);
   await owner.initialize();
   assert.equal(attempts, 2);
-  assert.equal((await owner.query({ kind: 'first', sql: 'PRAGMA user_version' })).user_version, 3);
+  assert.equal((await owner.query({ kind: 'first', sql: 'PRAGMA user_version' })).user_version, 4);
 });
 
 test('initialization verifies connection settings rather than assuming PRAGMA success', { timeout: 5000 }, async t => {

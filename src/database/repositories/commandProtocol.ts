@@ -48,7 +48,10 @@ export function checkedFields(value: unknown, allowed: readonly string[], label:
     return Object.keys(value);
 }
 
-export function prepareIdentity(command: CommandIdentity, namespace: 'player' | 'x01', kind: string, mutation: readonly unknown[]): PreparedIdentity {
+const repositoryNamespaces = ['player', 'x01', 'classic', 'standard-practice'] as const;
+type RepositoryNamespace = typeof repositoryNamespaces[number];
+
+export function prepareIdentity(command: CommandIdentity, namespace: RepositoryNamespace, kind: string, mutation: readonly unknown[]): PreparedIdentity {
     const commandId = requiredText(command.commandId, 'Command ID');
     const { expectedRevision } = command;
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
@@ -83,7 +86,7 @@ export function receiptState(command: PreparedIdentity, revision: number, receip
             || receipt.committed_revision > revision) throw new Error('Invalid command receipt or game revision');
         const content: unknown = JSON.parse(receipt.command_content);
         if (!Array.isArray(content) || content.length !== 5 || content[0] !== 1
-            || typeof content[1] !== 'string' || typeof content[2] !== 'string'
+            || !repositoryNamespaces.some(namespace => namespace === content[1]) || typeof content[2] !== 'string' || content[2].trim() === ''
             || content[3] !== receipt.committed_revision - 1 || !Array.isArray(content[4])) {
             throw new Error('Invalid stored command content');
         }

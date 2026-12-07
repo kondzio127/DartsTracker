@@ -85,7 +85,7 @@ acknowledge a receipt independently of whether its snapshot is still current.
 
 ## Future repositories
 
-The [isolated X01 repository](x01.md) uses this shared protocol. Standard practice can use the same pattern. Read a coherent snapshot, run
+The [isolated X01 repository](x01.md) uses this shared protocol. The [Practice repositories](practice.md) use the same guarded pattern. Read a coherent snapshot, run
 the existing deterministic domain operation with IDs and timestamps prepared in
 advance, then submit the fixed guarded batch for all effects and its receipt. The
 domain layer stays independent of SQLite. The revision and the input context guard

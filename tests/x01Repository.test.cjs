@@ -67,7 +67,7 @@ test('migration 003 preserves schema-1 and schema-2 records, membership, and exi
       run("INSERT INTO x01_match_players VALUES ('historical','a',0)"),
     ]);
     await file.connections[0].closeAsync();
-    const owner = createDatabaseOwner(async () => file.open());
+    const owner = createDatabaseOwner(async () => file.open(), migrations.slice(0, 3));
     const repository = createX01Repository(owner);
     const match = await repository.findMatch('historical');
     assert.equal(match.createdAt, 'legacy');
@@ -490,7 +490,7 @@ test('version 003 rolls back an upgrade from either old version and reopens with
         if (sql === migrations[2].sql) { fail = false; throw new Error('After migration 003 SQL'); }
       };
       return db;
-    });
+    }, migrations.slice(0, 3));
     await assert.rejects(owner.initialize(), /After migration 003 SQL/);
     assert.equal(file.connections[1].closed, true);
     const independent = file.open();

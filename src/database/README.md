@@ -117,8 +117,11 @@ Version 2 adds `game_revision`, seeded with the singleton row (`id = 1`,
 receipt revision have integer checks within JavaScript's safe range. Migration
 002 leaves the version 1 tables and rows intact.
 
-Repositories share this owner and the guarded command protocol. Legs, visits,
-dart observations, practice tables and cutover are deferred to their own milestones.
+Repositories share this owner and guarded command protocol. Version 3 adds
+X01 match completion policy, ordered legs and visits, recorded slots, and
+the separate editable workspace. See the [isolated X01 repository](repositories/x01.md)
+for relationships, recovery boundaries and verification. Practice tables and
+production cutover remain separate milestones.
 Production import requires a durable cutover fence, independent reconciliation
 and atomic activation. The deletion and import archive retention policy needs
 separate review before carrying users' data across.
@@ -157,11 +160,11 @@ application IDs and compatible signing across the source and upgrade builds.
 1. Call `initializeDatabase()` twice concurrently. Both must succeed with the same
    owned connection. Read through `queryDatabase` and record:
    - PRAGMA database_list: the main file ends in darts-tracker.db.
-   - PRAGMA user_version: 2.
+   - PRAGMA user_version: 3.
    - PRAGMA journal_mode: wal.
    - PRAGMA foreign_keys: 1.
    - PRAGMA busy_timeout: 3000.
-   - SELECT name FROM sqlite_master WHERE type='table': the five expected tables.
+   - SELECT name FROM sqlite_master WHERE type='table': the eleven expected tables.
 2. Generate a unique smoke ID. Inside `withDatabaseTransaction`, insert one players
    row with bound ID/name/timestamp as the first run request, followed by a run
    request that violates a foreign key. Catch the constraint error. Query by ID

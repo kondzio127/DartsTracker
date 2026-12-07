@@ -14,7 +14,6 @@ import {
 } from '../types/domain';
 import {
     X01LegState,
-    createInitialLegState,
     undoLastDart,
 } from '../engine/x01';
 import {
@@ -25,7 +24,7 @@ import {
     getCompletedTargetCount,
 } from '../engine/aroundTheClock';
 
-import { completeX01LegIfNeeded, endX01Turn, recordX01Dart, resolveVisitCompletionPolicy, X01OperationResult } from '../application/x01Operations';
+import { completeX01LegIfNeeded, createX01Match, endX01Turn, recordX01Dart, resolveVisitCompletionPolicy, X01OperationResult } from '../application/x01Operations';
 import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
 import { createX01Confirmation } from './x01Confirmation';
@@ -394,25 +393,9 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
                 const now = new Date().toISOString();
                 const matchId = uuid();
                 const legId = uuid();
-                const normalizedBestOfLegs = bestOfLegs ?? 1;
-
-                const initialLegWins: Record<string, number> = {};
-                playerIds.forEach(pid => {
-                    initialLegWins[pid] = 0;
-                });
-
-                const newMatch: Match = {
-                    id: matchId,
-                    mode: 'X01',
-                    startScore,
-                    bestOfLegs: normalizedBestOfLegs,
-                    visitCompletionPolicy: resolveVisitCompletionPolicy(visitCompletionPolicy),
-                    createdAt: now,
-                    status: 'IN_PROGRESS',
-                    playerIds,
-                    legs: [],
-                    legWinsByPlayer: initialLegWins,
-                };
+                const { match: newMatch, leg, wins: initialLegWins } = createX01Match(
+                    { playerIds, startScore, bestOfLegs, visitCompletionPolicy }, matchId, now,
+                );
 
                 // Starting another X01 match preserves the previous one as abandoned.
                 let nextMatches = matches.map(match =>
@@ -431,7 +414,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
                 set({
                     matches: [...nextMatches, newMatch],
                     currentMatch: newMatch,
-                    currentLegState: createInitialLegState(playerIds, startScore),
+                    currentLegState: leg,
                     currentLegId: legId,
                     currentLegWins: initialLegWins,
                 });

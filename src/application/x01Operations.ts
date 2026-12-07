@@ -33,6 +33,25 @@ export function resolveVisitCompletionPolicy(value: unknown): X01VisitCompletion
     return value === 'manual' ? 'manual' : 'automatic';
 }
 
+export interface X01MatchConfig {
+    playerIds: string[];
+    startScore: number;
+    bestOfLegs?: number;
+    visitCompletionPolicy?: X01VisitCompletionPolicy;
+}
+
+/** Construct the same initial match and editable leg for either storage adapter. */
+export function createX01Match(config: X01MatchConfig, matchId: string, now: string) {
+    const { playerIds, startScore } = config;
+    const wins: Record<string, number> = Object.fromEntries(playerIds.map(id => [id, 0]));
+    const match: Match = {
+        id: matchId, mode: 'X01', startScore, bestOfLegs: config.bestOfLegs ?? 1,
+        visitCompletionPolicy: resolveVisitCompletionPolicy(config.visitCompletionPolicy), createdAt: now,
+        status: 'IN_PROGRESS', playerIds, legs: [], legWinsByPlayer: wins,
+    };
+    return { match, leg: createInitialLegState(playerIds, startScore), wins };
+}
+
 export function x01VisitAction(leg: X01LegState | undefined, policy: X01VisitCompletionPolicy) {
     if (!leg || !leg.turnDarts.length || leg.winnerPlayerId) return null;
     if (policy === 'manual') {

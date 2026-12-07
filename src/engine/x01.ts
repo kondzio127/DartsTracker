@@ -118,10 +118,7 @@ function evaluateTurn(startRemaining: number, turnDarts: DartThrow[]): { remaini
 }
 
 export function createInitialLegState(playerOrder: string[], startScore: number): X01LegState {
-    const scoresByPlayer: Record<string, number> = {};
-    for (const pid of playerOrder) {
-        scoresByPlayer[pid] = startScore;
-    }
+    const scoresByPlayer: Record<string, number> = Object.fromEntries(playerOrder.map(id => [id, startScore]));
 
     return {
         startScore,

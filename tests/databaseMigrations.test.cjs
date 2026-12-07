@@ -70,7 +70,7 @@ test('checks reject invalid flags, status, scores, formats and positions without
 test('failed fresh migration rolls back schema and user_version together', { timeout: 5000 }, async t => {
   const f = fixture(t); const db = f.open();
   await db.execAsync('PRAGMA foreign_keys=ON');
-  await assert.rejects(migrateDatabase(db, [...migrations, { version: 3, sql: 'CREATE TABLE partial(id); INVALID SQL;' }]), /syntax/);
+  await assert.rejects(migrateDatabase(db, [...migrations, { version: 4, sql: 'CREATE TABLE partial(id); INVALID SQL;' }]), /syntax/);
   assert.equal(await readSchemaVersion(db), 0);
   assert.equal((await db.getAllAsync("SELECT * FROM sqlite_master WHERE type='table'")).length, 0);
 });
@@ -85,7 +85,7 @@ test('failed upgrade preserves existing rows and version; corrected retry applie
   assert.equal((await db.getFirstAsync('SELECT name FROM players')).name, 'Retained');
   assert.equal((await db.getAllAsync('PRAGMA table_info(players)')).some(row => row.name === 'temporary'), false);
   assert.equal(await db.getFirstAsync("SELECT name FROM sqlite_master WHERE name='command_receipts'"), null);
-  await migrateDatabase(db);
+  await migrateDatabase(db, migrations.slice(0, 2));
   assert.equal(await readSchemaVersion(db), 2);
   assert.equal((await db.getFirstAsync('SELECT name FROM players')).name, 'Retained');
 });
@@ -99,7 +99,7 @@ test('migration 002 upgrades a closed version-1 database without altering player
     { kind: 'run', sql: 'INSERT INTO x01_match_players VALUES (?, ?, ?)', params: ['m', 'P-1', 0] },
   ]);
   await connections[0].closeAsync();
-  const upgraded = createDatabaseOwner(async () => open());
+  const upgraded = createDatabaseOwner(async () => open(), migrations.slice(0, 2));
   assert.deepEqual({ ...await upgraded.query({ kind: 'first', sql: 'SELECT * FROM players' }) }, {
     id: 'P-1', name: 'Same Name', nickname: 'Nick', flag: 'GB', is_hidden: 1, created_at: '2021-02-03T04:05:06.789Z',
   });
@@ -110,7 +110,7 @@ test('migration 002 upgrades a closed version-1 database without altering player
 });
 
 test('fresh schema has one revision and unique, valid command receipts', async t => {
-  const { owner } = await initialized(t);
+  const { owner } = await initialized(t, migrations.slice(0, 2));
   const tables = await owner.query({ kind: 'all', sql: "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name" });
   assert.deepEqual(tables.map(row => row.name), ['command_receipts', 'game_revision', 'players', 'x01_match_players', 'x01_matches']);
   assert.equal((await owner.query({ kind: 'first', sql: 'PRAGMA user_version' })).user_version, 2);
@@ -150,7 +150,7 @@ test('initialization reopens and accepts an upgrade whose COMMIT acknowledgement
     if (!firstOpen) return open();
     firstOpen = false;
     return db;
-  });
+  }, migrations.slice(0, 2));
   await assert.rejects(upgraded.initialize(), error => error instanceof TransactionOutcomeUnknownError && error.phase === 'commit');
   assert.equal(db.closed, true);
   const independent = open();

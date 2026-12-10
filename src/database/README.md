@@ -121,11 +121,11 @@ Repositories share this owner and guarded command protocol. Version 3 adds
 X01 match completion policy, ordered legs and visits, recorded slots, and
 the separate editable workspace. See the [isolated X01 repository](repositories/x01.md)
 for relationships, recovery boundaries and verification. Version 4 adds isolated Classic and Standard Practice history and workspaces.
-See [Practice schema and verification](repositories/practice.md). Production
-cutover remains a separate milestone.
-Production import requires a durable cutover fence, independent reconciliation
-and atomic activation. The deletion and import archive retention policy needs
-separate review before carrying users' data across.
+See [Practice schema and verification](repositories/practice.md) and the
+[isolated application reads and coordinator](repositories/persistence.md).
+The proposed [2.6a import and retention design](repositories/historical-import.md)
+covers the durable source fence, independent reconciliation and atomic SQL
+activation. Production cutover is a separate milestone.
 
 ## Automated tests
 

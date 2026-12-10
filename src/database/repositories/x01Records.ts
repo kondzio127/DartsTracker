@@ -223,3 +223,13 @@ export function decodeActive(head: SqlRow | null, participants: SqlRow[], scoreR
     return { view: { context, match, leg, legWinsByPlayer: legWins(playerIds, archivedLegs), draft },
         archivedLegs, legSequence: integer(head, 'leg_sequence') };
 }
+
+export function restoreX01(active: ActiveData | null, rows: SqlRow[], slots: SqlRow[]): X01Restoration['active'] {
+    if (!active) return null;
+    const { view } = active;
+    const groups = visitsByLeg(rows, slots);
+    const visits = (id: string) => groups.get(id)?.map(item => item.visit) ?? [];
+    return { ...view, match: { ...view.match, legWinsByPlayer: view.legWinsByPlayer,
+        legs: active.archivedLegs.map(leg => ({ ...leg, visits: visits(leg.id) })) },
+        leg: { ...view.leg, visits: visits(view.context.legId) } };
+}

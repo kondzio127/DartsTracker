@@ -27,13 +27,13 @@ export interface StandardPracticeRepository {
     recover(command: StandardPracticeCommand): Promise<Result>;
 }
 
-function payloadVersion(row: SqlRow | null): PracticeData['version'] {
+export function payloadVersion(row: SqlRow | null): PracticeData['version'] {
     const version = row?.payload_version;
     if (version !== 1 && version !== 2) throw new Error('Invalid practice payload version');
     return version;
 }
 
-function decodeWorkspace(revision: number, version: PracticeData['version'], head: SqlRow | null,
+export function decodeStandardWorkspace(revision: number, version: PracticeData['version'], head: SqlRow | null,
     members: SqlRow[], attempts: SqlRow[], prior?: VerifiedProgress): WorkspaceState | null {
     if (!head) return null;
     const session = sessionRecord(head, members, attempts);
@@ -51,7 +51,7 @@ function decodeWorkspace(revision: number, version: PracticeData['version'], hea
     return { session, token, progress: replayVerified(session, version), evidenceRevision };
 }
 
-function view(revision: number, version: PracticeData['version'], state: WorkspaceState | null): StandardPracticeSnapshot {
+export function standardView(revision: number, version: PracticeData['version'], state: WorkspaceState | null): StandardPracticeSnapshot {
     if (!state) return { revision, version, workspace: null };
     const { attempts: _attempts, ...session } = state.session;
     // Consumers cannot mutate the private replay memo through a published projection.
@@ -83,9 +83,9 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
             if (receipt && receipt.status !== 'committed') return receipt;
             // A candidate is usable only after its matching receipt is verified.
             const version = payloadVersion(format);
-            const state = decodeWorkspace(revision, version, head, members, attempts, prior);
+            const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
             remember(state, version);
-            return receipt ? { ...receipt, snapshot: view(revision, version, state) } : { status: 'retryable', revision, cause };
+            return receipt ? { ...receipt, snapshot: standardView(revision, version, state) } : { status: 'retryable', revision, cause };
         } catch (error) { return { status: 'uncertain', cause: error }; }
     }
 
@@ -94,9 +94,9 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
         const [row, format, head, members, attempts] = await database.transaction([readRevision, ...workspaceReads(prior)]);
         const revision = revisionNumber(row);
         const version = payloadVersion(format);
-        const state = decodeWorkspace(revision, version, head, members, attempts, prior);
+        const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
         remember(state, version);
-        return { snapshot: view(revision, version, state), state };
+        return { snapshot: standardView(revision, version, state), state };
     }
 
     return {
@@ -144,9 +144,9 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
                 const receipt = receiptState(identity, revision, receipts, false);
                 if (receipt && receipt.status !== 'committed') return receipt;
                 const version = payloadVersion(format);
-                const state = decodeWorkspace(revision, version, head, members, attempts, prior);
+                const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
                 remember(state, version);
-                if (receipt) return { ...receipt, snapshot: view(revision, version, state) };
+                if (receipt) return { ...receipt, snapshot: standardView(revision, version, state) };
                 plan = planPractice(command, state, version, extras[0]?.length ?? 0, (extras[1]?.length ?? 0) !== 0);
                 if (typeof plan === 'string') return { status: 'rejected', reason: plan };
             } catch (error) { return { status: 'uncertain', cause: error }; }

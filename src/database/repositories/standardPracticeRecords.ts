@@ -42,14 +42,18 @@ export interface VerifiedProgress {
     progress: ClockProgress;
 }
 
+export const standardHeadReads = [
+    { kind: 'first', sql: 'SELECT payload_version FROM practice_format WHERE id=1' },
+    { kind: 'first', sql: `SELECT s.*,w.input_revision FROM practice_workspace w
+        LEFT JOIN practice_sessions s ON s.id=w.session_id WHERE w.id=1` },
+    { kind: 'all', sql: `SELECT p.* FROM practice_workspace w JOIN practice_participants p ON p.session_id=w.session_id
+        WHERE w.id=1 ORDER BY position` },
+] as const;
+
 export function workspaceReads(prior?: VerifiedProgress) {
     const condition = prior ? ' AND (w.session_id<>? OR w.input_revision<>? OR s.evidence_revision<>? OR (SELECT payload_version FROM practice_format WHERE id=1)<>?)' : '';
     return [
-        { kind: 'first', sql: 'SELECT payload_version FROM practice_format WHERE id=1' },
-        { kind: 'first', sql: `SELECT s.*,w.input_revision FROM practice_workspace w
-            LEFT JOIN practice_sessions s ON s.id=w.session_id WHERE w.id=1` },
-        { kind: 'all', sql: `SELECT p.* FROM practice_workspace w JOIN practice_participants p ON p.session_id=w.session_id
-            WHERE w.id=1 ORDER BY position` },
+        ...standardHeadReads,
         { kind: 'all', sql: `SELECT a.* FROM practice_workspace w JOIN practice_sessions s ON s.id=w.session_id
             JOIN practice_attempts a ON a.session_id=w.session_id
             WHERE w.id=1` + condition + ' ORDER BY a.ordinal',

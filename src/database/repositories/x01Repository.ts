@@ -8,7 +8,7 @@ import {
     receiptState, requiredText, revisionNumber, type PreparedIdentity, type RepositoryDatabase,
 } from './commandProtocol';
 import {
-    activeHistoryReads, activeReads, dartRecord, decodeActive, integer, latestDartsRead, latestSequenceRead, latestVisitRead,
+    activeHistoryReads, activeReads, dartRecord, decodeActive, integer, restoreX01, latestDartsRead, latestSequenceRead, latestVisitRead,
     legRecord, legWins, matchSummary, text, visitRecord, visitsByLeg,
     type X01DartRecord, type X01InputContext, type X01MatchSummary, type X01Restoration, type X01Snapshot, type X01VisitRecord,
 } from './x01Records';
@@ -50,7 +50,7 @@ function normalizedContext(context: X01InputContext): X01InputContext {
         playerId: bindableText(context.playerId, 'Player ID'), inputRevision: positiveInteger(context.inputRevision, 'Input revision') };
 }
 
-function prepare(command: X01Command): Prepared | { status: 'rejected'; reason: 'invalid-dart'; error: ValidationError } {
+export function prepareX01Command(command: X01Command): Prepared | { status: 'rejected'; reason: 'invalid-dart'; error: ValidationError } {
     if (!command || typeof command !== 'object') throw new TypeError('Expected an X01 command');
     const { kind } = command;
     const finish = (normalized: X01Command, content: readonly unknown[]): Prepared =>
@@ -210,18 +210,10 @@ export function createX01Repository(database: RepositoryDatabase): X01Repository
             ]);
             const revision = revisionNumber(row);
             const info = decodeActive(head, members, scores, draft, legs);
-            if (!info) return { revision, active: null };
-            const { view } = info;
-            const grouped = visitsByLeg(visits, darts);
-            const legVisits = (id: string) => grouped.get(id)?.map(item => item.visit) ?? [];
-            return { revision, active: { ...view,
-                match: { ...view.match, legWinsByPlayer: view.legWinsByPlayer,
-                    legs: info.archivedLegs.map(leg => ({ ...leg, visits: legVisits(leg.id) })) },
-                leg: { ...view.leg, visits: legVisits(view.context.legId) },
-            } };
+            return { revision, active: restoreX01(info, visits, darts) };
         },
         async execute(input) {
-            const prepared = prepare(input);
+            const prepared = prepareX01Command(input);
             if ('status' in prepared) return prepared;
             const { identity, command } = prepared;
             let writes;
@@ -260,7 +252,7 @@ export function createX01Repository(database: RepositoryDatabase): X01Repository
             return reconcile(identity, true);
         },
         async recover(input) {
-            const prepared = prepare(input);
+            const prepared = prepareX01Command(input);
             return 'status' in prepared ? prepared : reconcile(prepared.identity, false);
         },
     };

@@ -36,7 +36,7 @@ export interface PlayerRepository {
 }
 
 const playerSelect = 'SELECT id, name, nickname, flag, is_hidden, created_at FROM players';
-const readPlayers = { kind: 'all', sql: `${playerSelect} ORDER BY id` } as const;
+export const readPlayers = { kind: 'all', sql: `${playerSelect} ORDER BY id` } as const;
 const editableFields = ['name', 'nickname', 'flag'] as const;
 type EditableField = typeof editableFields[number];
 
@@ -52,7 +52,7 @@ function readPlayer(row: SqlRow): Player {
     return { id, name, nickname: nickname ?? undefined, flag: flag ?? undefined, isHidden: is_hidden === 1, createdAt: created_at };
 }
 
-function orderedPlayers(rows: SqlRow[]): Player[] {
+export function orderedPlayers(rows: SqlRow[]): Player[] {
     // SQL supplies the stable ID order for names that compare equal in the UI locale.
     return rows.map(readPlayer).sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -114,7 +114,7 @@ function playerMutation(command: PlayerCommand): { playerId: string; content: re
     }
 }
 
-function prepareCommand(command: PlayerCommand) {
+export function preparePlayerCommand(command: PlayerCommand) {
     if (!command || typeof command !== 'object') throw new TypeError('Expected a player command');
     const { kind } = command;
     const { playerId, statement, content } = playerMutation(command);
@@ -122,7 +122,7 @@ function prepareCommand(command: PlayerCommand) {
 }
 
 export function createPlayerRepository(database: RepositoryDatabase): PlayerRepository {
-    async function reconcile(command: ReturnType<typeof prepareCommand>, acknowledged = false, cause?: unknown): Promise<PlayerCommandResult> {
+    async function reconcile(command: ReturnType<typeof preparePlayerCommand>, acknowledged = false, cause?: unknown): Promise<PlayerCommandResult> {
         try {
             const [revisionRow, receipts, players] = await database.transaction([readRevision, readReceipts(command), readPlayers]);
             const snapshot = readSnapshot(revisionRow, players);
@@ -156,7 +156,7 @@ export function createPlayerRepository(database: RepositoryDatabase): PlayerRepo
             return readSnapshot(revision, players);
         },
         async execute(command) {
-            const prepared = prepareCommand(command);
+            const prepared = preparePlayerCommand(command);
             try {
                 await database.transaction([...commandWrites(prepared), prepared.statement]);
             } catch (error) {
@@ -165,7 +165,7 @@ export function createPlayerRepository(database: RepositoryDatabase): PlayerRepo
             return reconcile(prepared, true);
         },
         async recover(command) {
-            return reconcile(prepareCommand(command));
+            return reconcile(preparePlayerCommand(command));
         },
     };
 }

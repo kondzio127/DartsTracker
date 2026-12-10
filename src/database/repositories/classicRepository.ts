@@ -48,7 +48,7 @@ export interface ClassicRepository {
     recover(command: ClassicCommand): Promise<Result>;
 }
 
-const workspaceReads = [
+export const classicWorkspaceReads = [
     { kind: 'first', sql: `SELECT w.*, s.winner_player_id, s.history_position AS completed_revision,
         (SELECT count(*) FROM classic_undo u WHERE u.workspace_id=w.id) AS undo_depth
         FROM classic_workspace w LEFT JOIN classic_sessions s ON s.id=w.completed_session_id WHERE w.singleton=1` },
@@ -58,7 +58,7 @@ const workspaceReads = [
 const lastUndo = { kind: 'first', sql: `SELECT u.* FROM classic_workspace w JOIN classic_undo u ON u.workspace_id=w.id
     WHERE w.singleton=1 ORDER BY u.input_revision DESC LIMIT 1` } as const;
 
-function prepare(input: ClassicCommand) {
+export function prepareClassicCommand(input: ClassicCommand) {
     const common = ['kind', 'commandId', 'expectedRevision'];
     if (input?.kind === 'start') {
         checkedFields(input, [...common, 'workspaceId', 'playerIds', 'maxTarget', 'now'], 'Classic start');
@@ -110,7 +110,7 @@ function playerState(encoded: string, maxTarget: number): AroundTheClockState {
     return restored;
 }
 
-function decodeWorkspace(revision: number, head: SqlRow | null, rows: SqlRow[]): ClassicSnapshot {
+export function decodeClassicWorkspace(revision: number, head: SqlRow | null, rows: SqlRow[]): ClassicSnapshot {
     if (!head) return { revision, workspace: null };
     const workspaceId = text(head, 'id');
     const playerIndex = count(head.player_index, 'player index', 0, rows.length - 1);
@@ -135,7 +135,7 @@ function decodeWorkspace(revision: number, head: SqlRow | null, rows: SqlRow[]):
         createdAt: text(head, 'created_at'), statesByPlayer, undoDepth, completedSessionId, winnerPlayerId } };
 }
 
-function plan(command: ReturnType<typeof prepare>['command'], alive: ClassicWorkspace | null,
+function plan(command: ReturnType<typeof prepareClassicCommand>['command'], alive: ClassicWorkspace | null,
     undo: SqlRow | null, validPlayers: number): GuardedRunRequest[] | Rejection {
     const revision = command.expectedRevision + 1;
     const writes: GuardedRunRequest[] = [];
@@ -209,57 +209,63 @@ function plan(command: ReturnType<typeof prepare>['command'], alive: ClassicWork
     return writes;
 }
 
+export const classicHistoryReads = [
+    { kind: 'all', sql: 'SELECT * FROM classic_sessions ORDER BY history_position' },
+    { kind: 'all', sql: 'SELECT * FROM classic_results ORDER BY session_id,position' },
+] as const;
+
+export function decodeClassicHistory(sessions: SqlRow[], rows: SqlRow[]): AroundTheClockSession[] {
+    const grouped = new Map<string, AroundTheClockPlayerResult[]>();
+    for (const row of rows) {
+        const id = text(row, 'session_id');
+        const results = grouped.get(id) ?? [];
+        results.push({ playerId: text(row, 'player_id'), completed: row.completed === 1,
+            targetReached: count(row.target_reached, 'targets reached'), dartsThrown: count(row.darts_thrown, 'darts thrown'),
+            bestStreak: count(row.best_streak, 'best streak'), hitsByNumber: hits(JSON.parse(text(row, 'hits'))) });
+        grouped.set(id, results);
+    }
+    return sessions.map((row): AroundTheClockSession => {
+        const id = text(row, 'id');
+        const results = grouped.get(id) ?? [];
+        return { id, playerIds: results.map(result => result.playerId),
+            winnerPlayerId: row.winner_player_id === null ? undefined : text(row, 'winner_player_id'),
+            createdAt: text(row, 'created_at'), finishedAt: text(row, 'finished_at'), maxTarget: count(row.max_target, 'maximum', 1), results };
+    });
+}
+
 export function createClassicRepository(database: RepositoryDatabase): ClassicRepository {
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown): Promise<Result> {
         try {
-            const [row, receipts, head, members] = await database.transaction([readRevision, readReceipts(identity), ...workspaceReads]);
+            const [row, receipts, head, members] = await database.transaction([readRevision, readReceipts(identity), ...classicWorkspaceReads]);
             const revision = revisionNumber(row);
             const status = receiptState(identity, revision, receipts, acknowledged);
             if (status && status.status !== 'committed') return status;
-            const snapshot = decodeWorkspace(revision, head, members);
+            const snapshot = decodeClassicWorkspace(revision, head, members);
             return status ? { ...status, snapshot }
                 : status ?? { status: 'retryable', revision, cause };
         } catch (error) { return { status: 'uncertain', cause: error }; }
     }
     return {
         async listSessions() {
-            const [sessions, rows] = await database.transaction([
-                { kind: 'all', sql: 'SELECT * FROM classic_sessions ORDER BY history_position' },
-                { kind: 'all', sql: 'SELECT * FROM classic_results ORDER BY session_id,position' },
-            ]);
-            const grouped = new Map<string, AroundTheClockPlayerResult[]>();
-            for (const row of rows) {
-                const id = text(row, 'session_id');
-                const results = grouped.get(id) ?? [];
-                results.push({ playerId: text(row, 'player_id'), completed: row.completed === 1,
-                    targetReached: count(row.target_reached, 'targets reached'), dartsThrown: count(row.darts_thrown, 'darts thrown'),
-                    bestStreak: count(row.best_streak, 'best streak'), hitsByNumber: hits(JSON.parse(text(row, 'hits'))) });
-                grouped.set(id, results);
-            }
-            return sessions.map((row): AroundTheClockSession => {
-                const id = text(row, 'id');
-                const results = grouped.get(id) ?? [];
-                return { id, playerIds: results.map(result => result.playerId),
-                    winnerPlayerId: row.winner_player_id === null ? undefined : text(row, 'winner_player_id'),
-                    createdAt: text(row, 'created_at'), finishedAt: text(row, 'finished_at'), maxTarget: count(row.max_target, 'maximum', 1), results };
-            });
+            const [sessions, rows] = await database.transaction(classicHistoryReads);
+            return decodeClassicHistory(sessions, rows);
         },
         async restoreWorkspace() {
-            const [row, head, members] = await database.transaction([readRevision, ...workspaceReads]);
-            return decodeWorkspace(revisionNumber(row), head, members);
+            const [row, head, members] = await database.transaction([readRevision, ...classicWorkspaceReads]);
+            return decodeClassicWorkspace(revisionNumber(row), head, members);
         },
         async execute(input) {
-            const { identity, command } = prepare(input);
+            const { identity, command } = prepareClassicCommand(input);
             let statements;
             try {
                 const [row, receipts, head, members, ...extra] = await database.transaction([
-                    readRevision, readReceipts(identity), ...workspaceReads,
+                    readRevision, readReceipts(identity), ...classicWorkspaceReads,
                     ...(command.kind === 'start' ? [matchingPlayers(command.playerIds)] : command.kind === 'undo' ? [lastUndo] : []),
                 ]);
                 const revision = revisionNumber(row);
                 const receipt = receiptState(identity, revision, receipts, false);
                 if (receipt && receipt.status !== 'committed') return receipt;
-                const snapshot = decodeWorkspace(revision, head, members);
+                const snapshot = decodeClassicWorkspace(revision, head, members);
                 if (receipt) return { ...receipt, snapshot };
                 const first = extra[0];
                 statements = plan(command, snapshot.workspace, first && !Array.isArray(first) ? first : null, Array.isArray(first) ? first.length : 0);
@@ -269,6 +275,6 @@ export function createClassicRepository(database: RepositoryDatabase): ClassicRe
             catch (error) { return reconcile(identity, false, error); }
             return reconcile(identity, true);
         },
-        recover(input) { return reconcile(prepare(input).identity, false); },
+        recover(input) { return reconcile(prepareClassicCommand(input).identity, false); },
     };
 }

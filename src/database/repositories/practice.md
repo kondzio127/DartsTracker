@@ -131,30 +131,37 @@ Practice completion and winning Undo at every write boundary and at COMMIT. The 
 After compiling via `npm test`, run `node --test tests/practiceRepositoryPerformance.test.cjs`
 to report statement and row counts, median warm scoring time, indexed lookups,
 cold replay costs, Undo payload size, receipt payload growth, SQLite and WAL bytes.
-A standalone run on Windows x64, Core Ultra 7 165H, Node 22.17.0 and
-SQLite 3.50.0 produced these results.
+The 2.5e sequential audit on Windows x64, Core Ultra 7 165H, Node 22.17.0
+and SQLite 3.50.0 produced these results.
 
-| Standard fixture, archived sessions / starting active attempts | Warm median | Cold restore rows / time | Checkpointed DB | WAL after 32 writes | Receipt payload total |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0 / 0 | 1.99 ms | 4 / 0.61 ms | 262,144 B | 1,075,352 B | 7,530 B |
-| 20 / 200 | 1.59 ms | 204 / 1.75 ms | 442,368 B | 1,174,232 B | 92,236 B |
-| 200 / 200 | 1.13 ms | 204 / 2.00 ms | 1,601,536 B | 1,161,872 B | 614,302 B |
-| 200 / 4,000 | 1.21 ms | 4,004 / 22.20 ms | 2,629,632 B | 1,128,912 B | 1,145,503 B |
+| Standard fixture, archived sessions / starting active attempts | Warm median | Cold scoring | Cold restore rows / time | Checkpointed DB | WAL before checkpoint | Receipt payload total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 / 0 | 1.78 ms | 2.60 ms | 4 / 0.60 ms | 262,144 B | 1,108,312 B | 7,761 B |
+| 20 / 200 | 1.51 ms | 4.27 ms | 204 / 2.32 ms | 442,368 B | 1,207,192 B | 92,469 B |
+| 200 / 200 | 1.49 ms | 4.05 ms | 204 / 1.99 ms | 1,601,536 B | 1,194,832 B | 614,537 B |
+| 200 / 4,000 | 1.53 ms | 31.88 ms | 4,004 / 25.30 ms | 2,629,632 B | 1,174,232 B | 1,145,738 B |
 
-Every sampled warm detailed miss returned nine rows through 12 reads and
-affected five rows through five writes. SQLite used the session-ordinal index
-for attempt replay. The largest fixture retained 8,034 receipts. The payload
-sizes exclude receipt indexes and page overhead.
+Each warm detailed miss returned nine rows through 12 read statements.
+Five write statements affected five rows directly. The attempt-insert trigger
+updated the session's evidence revision on one additional row, for six total
+row changes. The owner guards the five direct changes. Attempt and participant
+insert, update and delete triggers advance the evidence revision on the
+affected session. A warm memo is reusable only when its evidence revision
+and the other workspace keys still match. Cold scoring includes one attempt
+replay and the matching-receipt readback. The benchmark runs 32 warm samples
+and one cold score. SQLite uses the session-ordinal index for replay. The
+largest fixture retained 8,035 receipts. Payload bytes exclude indexes and
+page overhead.
 
-For Classic at maximum 20, the sampled miss returned seven rows via eight
-reads. The command affected five rows before the Undo cap and six after
-trimming began. Median elapsed time was 1.32 ms before the cap and 1.14 ms
-after it. The 500 previous-state JSON values used 125,931 bytes. The
-checkpointed file was 524,288 bytes and the WAL reached 4,148,872 bytes.
-The 533 receipt payloads used 71,613 bytes. Latest Undo lookup used the
-workspace/revision index; restoration returned three rows in 0.28 ms.
-These are synthetic local measurements. Undo and full restoration retain
-linear replay cost in Standard.
+For Classic at maximum 20, a sampled miss returned seven rows via eight
+reads. The command affected five rows directly before the Undo cap and six
+once trimming began, with the same total counts including side effects.
+Median elapsed time was 1.49 ms before the cap and 1.26 ms after it. The 500
+previous-state JSON values used 125,931 bytes. The checkpointed file was
+524,288 bytes and the WAL reached 4,148,872 bytes. Its 533 receipt payloads
+used 71,613 bytes. Latest Undo used the workspace/revision index, and
+restoration returned three rows in 0.33 ms. The coordinator audit and
+test-only journal overhead are described in [application persistence](persistence.md).
 
 Native Android and iOS still need compilation and on-device SQLite checks.
 Verify migration from schema 3, foreign-key enforcement, process restart while

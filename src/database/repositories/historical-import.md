@@ -1,5 +1,7 @@
 # Milestone 2.6a historical import design
 
+Milestone 2.6a.1 adds the [verified source inventory and field mapping](historical-source-inventory.md), [proposed schema 005](historical-import-schema.md), and [bootstrap, retention and acceptance specification](historical-import-acceptance.md). Use the acceptance specification for the detailed 2.6a.2–2.6a.5 roadmap. The original architectural direction is recorded below.
+
 This proposal stages a historical copy and verifies it independently before a later production cutover. The current authoritative game store is the AsyncStorage key darts-tracker-store-v1. Schema 4 and production storage are unchanged by Milestone 2.5e.
 
 ## Capture and version interpretation

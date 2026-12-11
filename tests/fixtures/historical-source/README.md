@@ -5,11 +5,13 @@ Each entry in [values.cjs](values.cjs) is a JavaScript string as returned by Asy
 | Fixture | Provenance and expected distinction |
 | --- | --- |
 | missing, empty, whitespace, jsonNull, emptyObject, nullState, malformed | Synthetic acquisition and grammar cases. Missing differs from present empty, JSON null, valid but unrecognized shape and invalid JSON. |
-| v1 | Writer-shaped from 73537b3/cf156e8, using scores without per-dart metadata, legacy Classic aggregate counters, two distinct IDs with equal names, a hidden player, and a timestamp tie where source order differs from ID order. Whole string literal includes surrounding whitespace. |
+| v1 | Writer-shaped from the later v1 writer cf156e8, using individual scores without landing metadata, legacy Classic aggregate counters, two distinct IDs with equal names, a hidden player, and a timestamp tie where source order differs from ID order. The literal adds synthetic surrounding whitespace. |
+| v1PaddedVisitTotals | Writer-shaped from the 73537b3 Scoreboard and X01 engine together. The entry occupies the first score slot and two zeros are padding. The bust preserves an attempted total of 80 and the legacy checkout from 81 establishes no final dart. |
 | v2 | Writer-shaped from 7a8b360. Status-less archived/current X01 copies, editable draft and Classic checkpoints, with no Classic Undo field. |
 | v3 | Writer-shaped from a48d5ca. Explicit abandonment and saved abandonment time. |
 | v4 | Writer-shaped from 658b1e4 and later serializers. Coherent duplicated X01 match with distinct open leg, and a Classic workspace with explicit empty Undo. |
 | versionless, earlyZero, flatState, futureEnvelope | Synthetic. The first two have recognizable state envelopes. Flat and future shapes have no verified historical writer. |
+| numericLexemes | Synthetic original number tokens that JavaScript parses as version 4, a rounded integer, and zero from underflow. Also retains the exact RFC3339 offset timestamp text. |
 | duplicateMembers | Literal synthetic JSON with repeated envelope version, repeated players member and equal decoded names spelled name and escaped u006eame. A last-value parse loses the earlier copies. |
 | duplicateIds, brokenReferences, conflictingCopies | Synthetic duplicate player/match identities, a missing player, contradictory match/leg/visit IDs, and disagreement between active and archived X01 rules. |
 | manualCheckout, manualBust | Writer-shaped from d50a002 onward. Terminal draft outcome with one editable dart and no committed visit or winner. |

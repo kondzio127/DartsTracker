@@ -137,6 +137,42 @@ test('partial or contradictory X01 evidence stays distinct from observed scores 
   assert.notEqual(conflictCopies.currentMatch.bestOfLegs, conflictCopies.matches[0].bestOfLegs);
 });
 
+test('the earliest v1 visit-total format can masquerade as darts or a modern checkout', async () => {
+  const [match] = stateOf('v1PaddedVisitTotals').matches;
+  const [first, , , , bust, , checkout] = match.legs[0].visits;
+  assert.deepEqual(first.scores, [40, 0, 0]);
+  assert.deepEqual(bust.scores, [80, 0, 0]);
+  assert.equal(bust.isBust, true);
+  assert.equal(bust.totalScore, 80);
+  assert.equal(bust.remainingAfter, 81);
+  assert.deepEqual(checkout.scores, [81, 0, 0]);
+  assert.equal(checkout.isCheckout, true);
+  assert.equal(checkout.remainingAfter, 0);
+  assert.equal(checkout.multipliers, undefined);
+
+  const legacy = await hydrateCopy('v1PaddedVisitTotals');
+  assert.equal(legacy.state.matches[0].status, 'COMPLETED');
+  assert.deepEqual(legacy.state.matches[0].legs[0].visits, match.legs[0].visits);
+  // These native calculator results are why the compatibility projection needs evidence guards.
+  const stats = getPlayerMatchStats(match, 'a');
+  assert.equal(stats.recordedDarts.count, 3);
+  assert.equal(stats.outcomes.busts, 0);
+  assert.equal(stats.outcomes.checkouts, 1);
+});
+
+test('source lexemes survive rounding, underflow and offset-date parsing', () => {
+  const source = fixtures.numericLexemes;
+  const parsed = JSON.parse(source);
+  assert.equal(parsed.version, 4);
+  assert.equal(parsed.state.unknown.rounded, 9007199254740992);
+  assert.equal(parsed.state.unknown.underflow, 0);
+  assert.match(source, /"version":4\.0000000000000001/);
+  assert.match(source, /"rounded":9007199254740993/);
+  assert.match(source, /"underflow":1e-400/);
+  assert.equal(Date.parse(parsed.state.unknown.offsetDate), Date.parse('2024-02-01T12:00:00.000Z'));
+  assert.notEqual(JSON.stringify(parsed), source);
+});
+
 test('Manual pending visits stay editable and recovery of committed checkout only rewrites the disposable copy', async () => {
   for (const [name, outcome] of [['manualCheckout', 'CHECKOUT'], ['manualBust', 'BUST']]) {
     const { state, writes } = await hydrateCopy(name);

@@ -1,5 +1,5 @@
 // These are synthetic values exposed by getItem, including the null sentinel.
-const savedAt = '2024-02-01T12:00:00+00:00';
+const savedAt = '2024-02-01T12:00:00.000Z';
 const endedAt = '2024-02-01T12:05:00.000Z';
 const alice = { id: 'a', name: 'Same Name', createdAt: savedAt };
 const hidden = { id: 'b', name: 'Same Name', isHidden: true, nickname: '', flag: 'ZZ', createdAt: savedAt };
@@ -9,19 +9,27 @@ const envelope = (version, fields) => JSON.stringify({ state: { players, ...fiel
 const v1 = String.raw` {
   "state": {
     "players": [
-      {"id":"a","name":"Same Name","createdAt":"2024-02-01T12:00:00+00:00"},
-      {"id":"b","name":"Same Name","isHidden":true,"nickname":"","flag":"ZZ","createdAt":"2024-02-01T12:00:00+00:00"}
+      {"id":"a","name":"Same Name","createdAt":"2024-02-01T12:00:00.000Z"},
+      {"id":"b","name":"Same Name","isHidden":true,"nickname":"","flag":"ZZ","createdAt":"2024-02-01T12:00:00.000Z"}
     ],
     "matches": [
-      {"id":"z","mode":"X01","startScore":40,"bestOfLegs":1,"createdAt":"2024-02-01T12:00:00+00:00","finishedAt":"2024-02-01T12:05:00.000Z",
+      {"id":"z","mode":"X01","startScore":40,"bestOfLegs":1,"createdAt":"2024-02-01T12:00:00.000Z","finishedAt":"2024-02-01T12:05:00.000Z",
        "playerIds":["a","b"],"legs":[{"id":"l","matchId":"z","sequence":1,"startingPlayerId":"a","winnerPlayerId":"a",
        "visits":[{"id":"v","legId":"l","playerId":"a","scores":[40],"totalScore":40,"remainingAfter":0,"isBust":false,"isCheckout":true,"createdAt":"2024-02-01T12:05:00.000Z"}]}],"legWinsByPlayer":{"a":1,"b":0}},
-      {"id":"a","mode":"X01","startScore":501,"bestOfLegs":3,"createdAt":"2024-02-01T12:00:00+00:00","playerIds":["a","b"],"legs":[],"legWinsByPlayer":{"a":0,"b":0}}
+      {"id":"a","mode":"X01","startScore":501,"bestOfLegs":3,"createdAt":"2024-02-01T12:00:00.000Z","playerIds":["a","b"],"legs":[],"legWinsByPlayer":{"a":0,"b":0}}
     ],
-    "aroundTheClockSessions":[{"id":"aggregate","playerId":"a","createdAt":"2024-02-01T12:00:00+00:00","finishedAt":"2024-02-01T12:05:00.000Z","maxTarget":20,"dartsThrown":42,"bestStreak":12}]
+    "aroundTheClockSessions":[{"id":"aggregate","playerId":"a","createdAt":"2024-02-01T12:00:00.000Z","finishedAt":"2024-02-01T12:05:00.000Z","maxTarget":20,"dartsThrown":42,"bestStreak":12}]
   },
   "version": 1
 } `;
+
+const legacyTotals = [
+  ['a', 40, 261], ['b', 0, 301], ['a', 180, 81], ['b', 0, 301],
+  ['a', 80, 81, true], ['b', 0, 301], ['a', 81, 0, false, true],
+].map(([playerId, totalScore, remainingAfter, isBust = false, isCheckout = false], index) => ({
+  id: 'visit-' + index, legId: 'total-leg', playerId, scores: [totalScore, 0, 0],
+  totalScore, remainingAfter, isBust, isCheckout, createdAt: endedAt,
+}));
 
 const currentMatch = {
   id: 'match', mode: 'X01', startScore: 40, bestOfLegs: 3, createdAt: savedAt,
@@ -119,6 +127,12 @@ module.exports = Object.freeze({
   nullState: '{"state":null,"version":4}',
   malformed: '{"state":{"players":[},"version":4}',
   v1,
+  v1PaddedVisitTotals: envelope(1, { matches: [{
+    id: 'total-match', mode: 'X01', startScore: 301, bestOfLegs: 1, createdAt: savedAt, finishedAt: endedAt,
+    playerIds: ['a', 'b'], legs: [{
+      id: 'total-leg', matchId: 'total-match', sequence: 1, startingPlayerId: 'a', winnerPlayerId: 'a', visits: legacyTotals,
+    }], legWinsByPlayer: { a: 1, b: 0 },
+  }], aroundTheClockSessions: [] }),
   v2: envelope(2, { ...x01Workspace(currentMatch, draft), ...classicCurrent, aroundTheClockSessions: [] }),
   v3: envelope(3, { matches: [{ ...open, status: 'ABANDONED', abandonedAt: endedAt }], aroundTheClockSessions: [] }),
   v4: envelope(4, { ...x01Workspace(open, draft), ...classicCurrent, aroundTheClockSessions: [], aroundTheClockUndoStack: [] }),
@@ -126,6 +140,7 @@ module.exports = Object.freeze({
   earlyZero: '{"version":0,"state":{"players":[],"matches":[]}}',
   flatState: '{"players":[],"matches":[]}',
   futureEnvelope: '{"state":{"players":[],"futureState":{"mode":"unknown"}},"version":99}',
+  numericLexemes: '{"state":{"players":[],"unknown":{"rounded":9007199254740993,"underflow":1e-400,"offsetDate":"2024-02-01T12:00:00+00:00"}},"version":4.0000000000000001}',
   duplicateMembers: String.raw` { "version":4, "state":{"players":[{"id":"a","name":"First","\u006eame":"Second"}],"players":[]}, "version":3 } `,
   duplicateIds: envelope(4, { players: [alice, { ...hidden, id: 'a' }], matches: [open, { ...open, startScore: 501 }] }),
   brokenReferences: envelope(4, { matches: [{

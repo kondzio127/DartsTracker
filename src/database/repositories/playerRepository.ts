@@ -1,8 +1,8 @@
 import type { Player } from '../../types/domain';
 import type { GuardedRunRequest, SqlRow } from '../databaseOwner';
 import {
-    bindableText, checkedFields, commandWrites, prepareIdentity, readReceipts, readRevision, receiptState,
-    requiredText, revisionNumber, type CommandIdentity, type RepositoryDatabase,
+    bindableText, checkedFields, commandFailure, prepareIdentity, readRevision,
+    requiredText, revisionNumber, type CommandIdentity, type CommandAuthority, type CommandFailure,
 } from './commandProtocol';
 
 export type PlayerVisibility = 'all' | 'visible' | 'hidden';
@@ -25,14 +25,14 @@ export type PlayerCommandResult =
     | { status: 'stale'; revision: number }
     | { status: 'conflict' }
     | { status: 'rejected'; reason: 'duplicate-player-id' | 'player-not-found' }
-    | { status: 'uncertain'; cause: unknown };
+    | CommandFailure;
 
 export interface PlayerRepository {
     listPlayers(visibility?: PlayerVisibility): Promise<Player[]>;
     findPlayer(id: string): Promise<Player | null>;
     snapshot(): Promise<PlayerSnapshot>;
     execute(command: PlayerCommand): Promise<PlayerCommandResult>;
-    recover(command: PlayerCommand): Promise<PlayerCommandResult>;
+    recover(command: PlayerCommand, sealed?: boolean): Promise<PlayerCommandResult>;
 }
 
 const playerSelect = 'SELECT id, name, nickname, flag, is_hidden, created_at FROM players';
@@ -75,7 +75,7 @@ function editValues(changes: PlayerEdits): [EditableField, string | null][] {
 }
 
 function playerMutation(command: PlayerCommand): { playerId: string; content: readonly unknown[]; statement: GuardedRunRequest } {
-    const commandFields = ['kind', 'commandId', 'expectedRevision'];
+    const commandFields = ['kind', 'commandId', 'expectedRevision', 'authorityEpoch'];
     switch (command.kind) {
         case 'create': {
             checkedFields(command, [...commandFields, 'player'], 'Create command');
@@ -121,13 +121,15 @@ export function preparePlayerCommand(command: PlayerCommand) {
     return { ...prepareIdentity(command, 'player', kind, content), kind, playerId, statement };
 }
 
-export function createPlayerRepository(database: RepositoryDatabase): PlayerRepository {
+export function createPlayerRepository(authority: CommandAuthority): PlayerRepository {
+    const { database } = authority;
     async function reconcile(command: ReturnType<typeof preparePlayerCommand>, acknowledged = false, cause?: unknown): Promise<PlayerCommandResult> {
         try {
-            const [revisionRow, receipts, players] = await database.transaction([readRevision, readReceipts(command), readPlayers]);
+            const [revisionRow, authorityRow, receipts, players] = await database.transaction([...authority.reads(command), readPlayers]);
             const snapshot = readSnapshot(revisionRow, players);
-            const receipt = receiptState(command, snapshot.revision, receipts, acknowledged);
+            const receipt = authority.observe(command, snapshot.revision, authorityRow, receipts, acknowledged);
             if (receipt?.status === 'committed') return { ...receipt, snapshot };
+            await authority.checkReady(snapshot.revision);
             if (receipt) return receipt;
 
             const playerExists = snapshot.players.some(player => player.id === command.playerId);
@@ -135,7 +137,7 @@ export function createPlayerRepository(database: RepositoryDatabase): PlayerRepo
             if (command.kind !== 'create' && !playerExists) return { status: 'rejected', reason: 'player-not-found' };
             return { status: 'retryable', revision: snapshot.revision, cause };
         } catch (error) {
-            return { status: 'uncertain', cause: error };
+            return commandFailure(error);
         }
     }
 
@@ -157,15 +159,21 @@ export function createPlayerRepository(database: RepositoryDatabase): PlayerRepo
         },
         async execute(command) {
             const prepared = preparePlayerCommand(command);
+            if (authority.epoch !== undefined) {
+                const observed = await reconcile(prepared);
+                if (observed.status !== 'retryable') return observed;
+            }
             try {
-                await database.transaction([...commandWrites(prepared), prepared.statement]);
+                await authority.commit(prepared, [prepared.statement]);
             } catch (error) {
+                const failure = commandFailure(error);
+                if (failure.status === 'quarantined') return failure;
                 return reconcile(prepared, false, error);
             }
             return reconcile(prepared, true);
         },
-        async recover(command) {
-            return reconcile(preparePlayerCommand(command));
+        async recover(command, sealed = false) {
+            return reconcile(preparePlayerCommand(command), sealed);
         },
     };
 }

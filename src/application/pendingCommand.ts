@@ -17,12 +17,15 @@ export interface Acknowledgement {
     domain: CommandDomain;
     commandId: string;
     committedRevision: number;
+    authorityEpoch?: string;
 }
 
 export interface PendingCommandStorage {
     /** Read the single slot; null means it is verifiably empty. */
     read(): Promise<string | null>;
     compareAndSet(expected: string | null, next: string | null): Promise<boolean>;
+    /** Required for sealed imported work. Check the paired durable acknowledgement. */
+    hasAcknowledgement?(receipt: Acknowledgement): Promise<boolean>;
     /**
      * Seal the expected slot and record the acknowledgement atomically. The
      * identity is globally unique. Matching repeats return first=false.
@@ -93,16 +96,22 @@ export function readCommand(bytes: string): GameCommand {
 export interface JournalSlot { command: string; committedRevision: number | null }
 
 export function slotBytes(slot: JournalSlot): string {
-    return JSON.stringify([1, slot.command, slot.committedRevision]);
+    const epoch = readCommand(slot.command).command.authorityEpoch;
+    return JSON.stringify(epoch === undefined ? [1, slot.command, slot.committedRevision]
+        : [2, epoch, slot.command, slot.committedRevision]);
 }
-export function readSlot(bytes: string): JournalSlot {
-    const value = JSON.parse(bytes);
-    if (!Array.isArray(value) || value.length !== 3 || value[0] !== 1 || typeof value[1] !== 'string') {
+export function readSlot(encoded: string): JournalSlot {
+    const value = JSON.parse(encoded);
+    if (!Array.isArray(value) || (value[0] === 1 ? value.length !== 3 : value[0] !== 2 || value.length !== 4)) {
         throw new Error('Unsupported pending-command slot');
     }
-    const { command } = readCommand(value[1]);
-    if (value[2] !== null && (!Number.isSafeInteger(value[2]) || value[2] !== command.expectedRevision + 1)) {
+    const [bytes, committedRevision] = value.slice(value[0]);
+    if (typeof bytes !== 'string') throw new Error('Unreadable pending command');
+    const { command } = readCommand(bytes);
+    if (committedRevision !== null && (!Number.isSafeInteger(committedRevision) || committedRevision !== command.expectedRevision + 1)) {
         throw new Error('Invalid acknowledged revision');
     }
-    return { command: value[1], committedRevision: value[2] };
+    const slot = { command: bytes, committedRevision };
+    if (slotBytes(slot) !== encoded) throw new Error('Noncanonical pending-command slot');
+    return slot;
 }

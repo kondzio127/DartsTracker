@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const { statSync } = require('node:fs');
 const { fixture } = require('./helpers/sqlite.cjs');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createX01Repository } = require('../build/engine-tests/src/database/repositories/x01Repository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createX01Repository } = require('./helpers/isolatedRepositories.cjs');
 const { aggregatePlayerStats, getMatchWinnerId, getPlayerMatchStats } = require('../build/engine-tests/src/utils/stats.js');
 
 // Match sizes, start scores and completion policy mirror the browser audit.

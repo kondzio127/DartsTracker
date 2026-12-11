@@ -1,10 +1,10 @@
 # Player repository
 
-`createPlayerRepository({ query, transaction })` takes the statement functions from
-the shared database owner and uses the existing `Player` domain type. The native
-wiring for an isolated harness is `queryDatabase` and `withDatabaseTransaction`.
-The same factory accepts a file-backed Node test owner. Startup, Zustand and the
-player screens continue to use the existing AsyncStorage path.
+`createPlayerRepository(createCommandAuthority(database, context))` constructs an
+isolated player repository over the existing statement-only owner. Supply an explicit
+legacy or imported authority context. Startup, Zustand and the player screens use
+AsyncStorage. See the [schema 005 implementation](historical-import.md#schema-005-implementation)
+for imported authority, epoch-bound receipts and historical membership.
 
 ## Interface
 
@@ -17,7 +17,8 @@ player screens continue to use the existing AsyncStorage path.
 | `recover(command)` | Reconcile an existing command against a read-only batch. |
 
 Commands carry a caller-generated `commandId` and the `expectedRevision` of the
-snapshot used to prepare the command. `create` takes the player with its stable ID
+snapshot used to prepare the command. Imported commands also carry the verified
+`authorityEpoch`. `create` takes the player with its stable ID
 and timestamp already assigned. `edit` takes the ID and a patch of `name`, `nickname`
 and `flag`. Omitted edit attributes are kept, and explicit `undefined` clears an
 optional attribute. For create, omitted or `undefined` optional attributes mean
@@ -64,7 +65,8 @@ monotonic if responses arrive out of order.
 | `stale` | A consistent read shows the original revision cannot be used. If the expected revision was passed, another command's receipt accounts for the next revision. Refresh state before preparing a new command. |
 | `conflict` | The receipt binds the ID to different command contents. This includes changing the expected revision under a committed ID. |
 | `rejected` | At the expected revision, the player ID already exists for a create, or the target is missing for an edit or visibility change. |
-| `uncertain` | Reconciliation could not read or verify the database, including an advanced revision whose expected receipt slot is empty. |
+| `uncertain` | Reconciliation could not read or verify the required evidence. |
+| `quarantined` | Authority, epoch, imported horizon or receipt evidence requires review. Recovery preserves the pending slot. |
 
 Invalid inputs reject before entering the database queue. Keep receipts durable.
 Retention and deletion need a separate policy that accounts for ambiguous-write

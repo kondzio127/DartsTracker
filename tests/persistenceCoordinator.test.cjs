@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { now, dart, miss, quick, deferred, persistenceFixture, submit, createPlayers } = require('./helpers/persistence.cjs');
 const { commandBytes, readCommand, slotBytes } = require('../build/engine-tests/src/application/pendingCommand.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
 
 const newPlayer = (id = 'a') => ({ kind: 'create', player: { id, name: id, nickname: 'keep', flag: 'GB', createdAt: now } });
 const readCounts = async db => (await db.getFirstAsync('SELECT (SELECT revision FROM game_revision) AS revision,'

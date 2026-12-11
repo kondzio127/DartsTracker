@@ -6,8 +6,8 @@ const storage = require('./storage.cjs');
 const { useGameStore: store } = require('../build/engine-tests/src/store/gameStore.js');
 storage.restore();
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createX01Repository } = require('../build/engine-tests/src/database/repositories/x01Repository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createX01Repository } = require('./helpers/isolatedRepositories.cjs');
 
 const date = '2025-03-01T12:00:00Z';
 const number = (segment, multiplier = 1) => ({ kind: 'dart', source: 'keypad', landing: { kind: 'number', segment, multiplier } });

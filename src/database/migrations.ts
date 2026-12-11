@@ -2,19 +2,23 @@ import { initialSchema } from './migrations/001_initial';
 import { commandSchema } from './migrations/002_game_commands';
 import { x01Schema } from './migrations/003_x01_history';
 import { practiceSchema } from './migrations/004_practice';
+import { historicalImportSchema } from './migrations/005_historical_import';
+import { backfillClassicWinningUndo } from './migrations/classicWinningBackfill';
 import { runTransaction } from './transactionBoundary';
 
-export interface Migration { readonly version: number; readonly sql: string }
+export interface Migration { readonly version: number; readonly sql: string; readonly validation?: 'classic-winning-undo' }
 export const migrations: readonly Migration[] = Object.freeze([
     Object.freeze({ version: 1, sql: initialSchema }),
     Object.freeze({ version: 2, sql: commandSchema }),
     Object.freeze({ version: 3, sql: x01Schema }),
     Object.freeze({ version: 4, sql: practiceSchema }),
+    Object.freeze({ version: 5, sql: historicalImportSchema, validation: 'classic-winning-undo' }),
 ]);
 
 /** Minimal adapter implemented by Expo in production and real SQLite in tests. */
 export interface MigrationDatabase {
     execAsync(sql: string): Promise<void>;
+    runAsync(sql: string, params: (string | number)[]): Promise<{ changes: number }>;
     getFirstAsync<T>(sql: string): Promise<T | null>;
     getAllAsync<T>(sql: string): Promise<T[]>;
     isInTransactionAsync(): Promise<boolean>;
@@ -43,6 +47,7 @@ export async function migrateDatabase(db: MigrationDatabase, definitions = migra
         for (const migration of definitions) {
             if (migration.version <= current) continue;
             await db.execAsync(migration.sql);
+            if (migration.validation === 'classic-winning-undo') await backfillClassicWinningUndo(db);
             // This value comes only from the validated, immutable migration list.
             await db.execAsync(`PRAGMA user_version = ${migration.version}`);
         }

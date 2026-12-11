@@ -2,15 +2,17 @@
 import type { Player, Match, AroundTheClockSession } from '../types/domain';
 import type { PracticeData, PracticeSession } from '../types/practice';
 import type { SqlRow } from './databaseOwner';
-import { bindableText, readRevision, revisionNumber, type RepositoryDatabase } from './repositories/commandProtocol';
+import { bindableText, readRevision, revisionNumber, type CommandAuthority, type RepositoryDatabase } from './repositories/commandProtocol';
 import { orderedPlayers, readPlayers } from './repositories/playerRepository';
-import { classicHistoryReads, classicWorkspaceReads, decodeClassicHistory, decodeClassicWorkspace,
-    type ClassicWorkspace } from './repositories/classicRepository';
+import { classicHistoryReads, decodeClassicHistory } from './repositories/classicRepository';
+import { classicPlayReads, decodeClassicWorkspace, reverseClassicFrame, undoLimit, type ClassicWorkspace } from './repositories/classicWorkspace';
 import { activeHistoryReads, activeReads, decodeActive, legRecord, legWins, matchSummary, visitsByLeg, text,
     restoreX01, type X01ActiveSnapshot, type X01Restoration } from './repositories/x01Records';
 import { decodeStandardWorkspace, payloadVersion, standardView } from './repositories/standardPracticeRepository';
 import { groupRows, sessionRecord, standardHeadReads, workspaceReads,
     type PracticeSessionSummary, type PracticeWorkspaceToken, type StandardPracticeRestoration } from './repositories/standardPracticeRecords';
+import { certifiedBaseline, importedAuthorityRead, type CertifiedImport } from './repositories/authorityState';
+import { createHistoricalReads } from './repositories/historicalMembership';
 import { count } from './repositories/practiceSql';
 
 export interface OperationalRead {
@@ -98,21 +100,31 @@ function standardHistory(sessions: SqlRow[], members: SqlRow[], attempts: SqlRow
 }
 
 const coreReads = [
-    readRevision, readPlayers, ...activeReads, ...classicWorkspaceReads, ...standardHeadReads,
+    readRevision, readPlayers, ...activeReads, ...classicPlayReads, ...standardHeadReads,
 ] as const;
 const openHistoryReads = [...activeHistoryReads, workspaceReads()[3]] as const;
+const bootstrapReads = [
+    { kind: 'all', sql: 'SELECT * FROM classic_undo ORDER BY input_revision DESC LIMIT 501' },
+    { kind: 'first', sql: 'SELECT 1 FROM command_receipts LIMIT 1' },
+    { kind: 'first', sql: `SELECT count(*) AS covered_lanes FROM game_history_order
+        WHERE (domain='classic' AND last_position >= COALESCE((SELECT max(history_position) FROM classic_sessions),0))
+        OR (domain='standard' AND last_position >= COALESCE((SELECT max(history_position) FROM practice_sessions),0))` },
+] as const;
 const allHistoryReads = [...x01HistoryReads(), ...classicHistoryReads, ...practiceHistoryReads()] as const;
 
-export function createApplicationReads(database: RepositoryDatabase) {
-    async function load(mode: 'bounded' | 'restore' | 'all') {
-        const [revisionRow, players, xHead, xMembers, xScores, xDarts, xLegs, cHead, cMembers, format, sHead, sMembers, ...extra] =
+export function createApplicationReads(database: RepositoryDatabase, authority?: CommandAuthority) {
+    async function load(mode: 'bounded' | 'restore' | 'all', bootstrap?: { manifest: CertifiedImport; playableFrames: number }) {
+        const checkAuthority = mode !== 'bounded' && authority;
+        const [authorityRow, revisionRow, players, xHead, xMembers, xScores, xDarts, xLegs, cHead, cMembers, cUndo, cResults, format, sHead, sMembers, ...extra] =
             await database.transaction([
-                ...coreReads, ...(mode === 'bounded' ? [] : openHistoryReads), ...(mode === 'all' ? allHistoryReads : []),
+                bootstrap ? importedAuthorityRead : checkAuthority ? checkAuthority.read : { kind: 'first', sql: 'SELECT NULL WHERE 0' },
+                ...coreReads, ...(mode === 'bounded' ? [] : openHistoryReads), ...(mode === 'all' ? allHistoryReads : []), ...(bootstrap ? bootstrapReads : []),
             ]);
         const revision = revisionNumber(revisionRow);
+        if (checkAuthority && !bootstrap) checkAuthority.inspect(revision, authorityRow);
         const x01 = decodeActive(xHead, xMembers, xScores, xDarts, xLegs);
         if (x01 && x01.view.context.inputRevision > revision) throw new Error('X01 workspace revision exceeds game revision');
-        const classic = decodeClassicWorkspace(revision, cHead, cMembers).workspace;
+        const classic = decodeClassicWorkspace(revision, cHead, cMembers, cUndo, cResults).workspace;
         const version = payloadVersion(format);
         const summarySession = sHead && sessionRecord(sHead, sMembers, []);
         if (summarySession?.status === 'abandoned') throw new Error('Abandoned session owns a Practice workspace');
@@ -122,13 +134,35 @@ export function createApplicationReads(database: RepositoryDatabase) {
             : null };
         const operational: OperationalRead = { revision, players: orderedPlayers(players), x01: x01?.view ?? null, classic, practice };
         if (mode === 'bounded') return { operational };
-        const [openVisits, openDarts, openAttempts, matches, matchPlayers, legs, visits, darts, classicSessions, results,
-            practiceSessions, practicePlayers, attempts] = extra;
+        const rows = (result: typeof extra[number]) => {
+            if (!Array.isArray(result)) throw new Error('Missing history read result');
+            return result;
+        };
+        const [openVisits, openDarts, openAttempts] = extra.slice(0, openHistoryReads.length).map(rows);
         const standard = decodeStandardWorkspace(revision, version, sHead, sMembers, openAttempts);
         const restoration: ApplicationRestoration = { ...operational, activeX01: restoreX01(x01, openVisits, openDarts),
             activePractice: { ...standardView(revision, version, standard),
                 ...(standard?.session.status === 'completed' ? { review: standard.session } : standard ? { current: standard.session } : {}) } };
+        if (bootstrap) {
+            if (authorityRow?.phase !== 'prepared' && authorityRow?.phase !== 'active') throw new Error('Missing bootstrap authority');
+            const floor = certifiedBaseline(bootstrap.manifest, authorityRow, revision);
+            const d = count(bootstrap.playableFrames, 'verified Classic frame count', 0, undoLimit);
+            const [frames, receipt, lanes] = extra.slice(openHistoryReads.length);
+            if (floor !== Math.max(1, d) || revision !== floor || receipt !== null || Array.isArray(lanes) || lanes?.covered_lanes !== 2
+                || !Array.isArray(frames) || frames.length !== d) throw new Error('Invalid historical bootstrap horizon');
+            const tokens = [x01?.view.context.inputRevision, classic?.context.inputRevision, standard?.token.inputRevision];
+            if (tokens.some(token => token !== undefined && token !== floor)) throw new Error('Invalid historical bootstrap token');
+            let workspace = classic;
+            for (const [index, frame] of frames.entries()) {
+                if (!workspace || frame.input_revision !== floor - index) throw new Error('Invalid historical Classic frame key');
+                workspace = reverseClassicFrame(workspace, frame);
+            }
+            return { operational, restoration, bootstrap: { baseline: floor, floor, playableFrames: d } };
+        }
+        if (checkAuthority) await checkAuthority.checkReady(revision);
         if (mode !== 'all') return { operational, restoration };
+        const [matches, matchPlayers, legs, visits, darts, classicSessions, results, practiceSessions, practicePlayers, attempts] =
+            extra.slice(openHistoryReads.length).map(rows);
         const history: ApplicationHistory = {
             matches: x01History(matches, matchPlayers, legs, visits, darts),
             classicSessions: decodeClassicHistory(classicSessions, results),
@@ -137,6 +171,10 @@ export function createApplicationReads(database: RepositoryDatabase) {
         return { operational, restoration, history };
     }
     return {
+        ...createHistoricalReads(database),
+        async verifyHistoricalBootstrap(manifest: CertifiedImport, independentlyVerifiedClassicFrames: number) {
+            return (await load('restore', { manifest, playableFrames: independentlyVerifiedClassicFrames })).bootstrap!;
+        },
         async readOperational(): Promise<OperationalRead> { return (await load('bounded')).operational; },
         async restore(): Promise<ApplicationRestoration> { return (await load('restore')).restoration!; },
         async readAll(): Promise<ApplicationRestoration & ApplicationHistory> {

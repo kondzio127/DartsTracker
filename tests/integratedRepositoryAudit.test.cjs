@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { existsSync, statSync } = require('node:fs');
 const { now, dart, miss, quick, persistenceFixture } = require('./helpers/persistence.cjs');
 const { createApplicationReads } = require('../build/engine-tests/src/database/applicationReads.js');
-const { createRepositoryPorts } = require('../build/engine-tests/src/database/repositoryPersistence.js');
+const { createRepositoryPorts } = require('./helpers/isolatedRepositories.cjs');
 const { getPracticePlayerStats, getPracticeCompletionStats } = require('../build/engine-tests/src/utils/practiceStats.js');
 const { getPlayerMatchStats, aggregatePlayerStats, getMatchWinnerId } = require('../build/engine-tests/src/utils/stats.js');
 

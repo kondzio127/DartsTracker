@@ -5,6 +5,13 @@ interface TransactionConnection {
 
 type TransactionPhase = 'begin' | 'statements' | 'commit';
 
+export class AffectedRowCountError extends Error {
+    constructor(readonly statementIndex: number, readonly expected: number, readonly actual: number) {
+        super(`Statement ${statementIndex} expected ${expected} affected rows but changed ${actual}`);
+        this.name = 'AffectedRowCountError';
+    }
+}
+
 export class TransactionOutcomeUnknownError extends Error {
     constructor(readonly phase: TransactionPhase, readonly cause: unknown, readonly cleanupError?: unknown) {
         super(`SQLite transaction outcome could not be confirmed after ${phase}`);

@@ -1,5 +1,6 @@
 
 import type { ApplicationRestoration, HistoryRead, HistoryRequest, OperationalRead } from '../database/applicationReads';
+import type { CommandFailure } from '../database/repositories/commandProtocol';
 import type { PlayerSnapshot } from '../database/repositories/playerRepository';
 import type { X01Snapshot } from '../database/repositories/x01Repository';
 import type { ClassicSnapshot } from '../database/repositories/classicRepository';
@@ -21,13 +22,14 @@ export type RepositoryOutcome =
     | { status: 'stale'; revision: number }
     | { status: 'rejected'; reason: string }
     | { status: 'conflict' }
-    | { status: 'uncertain'; cause: unknown };
+    | CommandFailure;
 
 export interface PersistencePorts {
     /** Returns a known domain rejection, or throws before any I/O for invalid input. */
     validate(input: GameCommand): string | undefined;
     execute(input: GameCommand): Promise<RepositoryOutcome>;
-    recover(input: GameCommand): Promise<RepositoryOutcome>;
+    recover(input: GameCommand, sealed?: boolean): Promise<RepositoryOutcome>;
+    readonly authorityEpoch?: string;
     readOperational(): Promise<OperationalRead>;
     restore(): Promise<ApplicationRestoration>;
     readHistory(request: HistoryRequest): Promise<HistoryRead>;
@@ -55,6 +57,12 @@ const inputKinds: Partial<Record<CommandDomain, readonly string[]>> = {
     classic: ['dart', 'undo'],
     'standard-practice': ['record', 'undo', 'undo-winning'],
 };
+
+function acknowledgementFor(input: GameCommand, committedRevision: number): Acknowledgement {
+    const { authorityEpoch, commandId } = input.command;
+    return { commandId, domain: input.domain, committedRevision,
+        ...(authorityEpoch === undefined ? {} : { authorityEpoch }) };
+}
 
 function validRevision(revision: number) { return Number.isSafeInteger(revision) && revision >= 0; }
 
@@ -161,6 +169,11 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
     }
 
     async function settle(input: GameCommand, bytes: string, entry: string, result: RepositoryOutcome): Promise<CoordinatorResult> {
+        if (result.status === 'quarantined') {
+            block();
+            requireRestoration();
+            return result;
+        }
         if (result.status === 'uncertain') return uncertain(result.cause);
         if (result.status === 'retryable') {
             if (result.revision !== input.command.expectedRevision) return uncertain(new Error('Retry revision does not match the original command'));
@@ -171,7 +184,7 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             if (result.committedRevision !== input.command.expectedRevision + 1) {
                 return uncertain(new Error('Inconsistent committed revision'));
             }
-            const acknowledgement = { commandId: input.command.commandId, domain: input.domain, committedRevision: result.committedRevision };
+            const acknowledgement = acknowledgementFor(input, result.committedRevision);
             admit(result.committedRevision);
             const snapshot = result.snapshot;
             const readySnapshot = snapshot && snapshot.revision >= result.committedRevision && admit(snapshot.revision);
@@ -228,12 +241,17 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             const input = readCommand(record.command);
             const rejection = ports.validate(input);
             if (rejection) return uncertain(new Error('Stored command is unsupported: ' + rejection));
-            const observation = await ports.recover(input);
+            const observation = await ports.recover(input, record.committedRevision !== null);
+            if (observation.status === 'quarantined') return settle(input, record.command, stored, observation);
             if (record.committedRevision !== null) {
                 if (observation.status !== 'committed' || observation.committedRevision !== record.committedRevision) {
                     return uncertain(new Error('Sealed pending command has no matching gameplay receipt'));
                 }
-                const acknowledgement = { domain: input.domain, commandId: input.command.commandId, committedRevision: record.committedRevision };
+                const acknowledgement = acknowledgementFor(input, record.committedRevision);
+                if (ports.authorityEpoch !== undefined && !await journal.hasAcknowledgement?.(acknowledgement)) {
+                    const cause = new Error('Sealed pending command has no matching durable acknowledgement');
+                    return settle(input, record.command, stored, { status: 'quarantined', reason: 'pending', cause });
+                }
                 admit(record.committedRevision);
                 requireRestoration();
                 await readProjection(true, true).catch(() => undefined);
@@ -245,6 +263,9 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                 return { status: 'rejected', reason: 'stale-ui-input' };
             }
             if (retry && !disposed && observation.status === 'retryable' && observation.revision === input.command.expectedRevision) {
+                if (ports.authorityEpoch !== undefined && !await readProjection(true, false)) {
+                    return uncertain(new Error('Gameplay restoration could not be verified for retry'));
+                }
                 undispatched = undefined;
                 const outcome = await settle(input, record.command, stored, await ports.execute(input));
                 if (outcome.status === 'committed' && needsRestoration) await readProjection(true, true).catch(() => undefined);
@@ -253,7 +274,14 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             const outcome = await settle(input, record.command, stored, observation);
             if (outcome.status === 'committed') await readProjection(true, true).catch(() => undefined);
             return outcome;
-        } catch (error) { return uncertain(error); }
+        } catch (error) {
+            if (ports.authorityEpoch !== undefined) {
+                block();
+                requireRestoration();
+                return { status: 'quarantined', reason: 'pending', cause: error };
+            }
+            return uncertain(error);
+        }
     }
 
     function inputIsCurrent(input: GameCommand, lease?: InputLease) {
@@ -268,7 +296,8 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             const now = metadata.now();
             const fields = build({ id: () => metadata.id(), now });
             // Preserve exact body fields, including a present undefined optional field.
-            return { domain, command: { ...fields, commandId, expectedRevision } as unknown as CommandMap[D] };
+            const scope = ports.authorityEpoch === undefined ? {} : { authorityEpoch: ports.authorityEpoch };
+            return { domain, command: { ...fields, commandId, expectedRevision, ...scope } as unknown as CommandMap[D] };
         },
         captureInput(domain: CommandDomain): InputLease {
             const lease = leases.get(domain) ?? Object.freeze({ domain });

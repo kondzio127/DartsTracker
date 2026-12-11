@@ -1,6 +1,6 @@
 
 import type { GuardedRunRequest, SqlParams, SqlRow } from '../databaseOwner';
-import { bindableText } from './commandProtocol';
+import { bindableText, type CommandFailure } from './commandProtocol';
 
 export function write(sql: string, params: SqlParams, expectedChanges = 1): GuardedRunRequest {
     return { kind: 'run', sql, params, expectedChanges };
@@ -42,5 +42,5 @@ export type PracticeWriteResult<Snapshot, Rejection extends string> =
     | { status: 'retryable'; revision: number; cause?: unknown }
     | { status: 'stale'; revision: number }
     | { status: 'conflict' }
-    | { status: 'uncertain'; cause: unknown }
+    | CommandFailure
     | { status: 'rejected'; reason: Rejection };

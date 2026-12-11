@@ -70,7 +70,7 @@ test('checks reject invalid flags, status, scores, formats and positions without
 test('failed fresh migration rolls back schema and user_version together', { timeout: 5000 }, async t => {
   const f = fixture(t); const db = f.open();
   await db.execAsync('PRAGMA foreign_keys=ON');
-  await assert.rejects(migrateDatabase(db, [...migrations, { version: 5, sql: 'CREATE TABLE partial(id); INVALID SQL;' }]), /syntax/);
+  await assert.rejects(migrateDatabase(db, [...migrations, { version: 6, sql: 'CREATE TABLE partial(id); INVALID SQL;' }]), /syntax/);
   assert.equal(await readSchemaVersion(db), 0);
   assert.equal((await db.getAllAsync("SELECT * FROM sqlite_master WHERE type='table'")).length, 0);
 });

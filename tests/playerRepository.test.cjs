@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fixture } = require('./helpers/sqlite.cjs');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
 
 const createdAt = '2024-03-01T08:30:00.123+01:00';
 const create = (commandId, expectedRevision, id, fields = {}) => ({

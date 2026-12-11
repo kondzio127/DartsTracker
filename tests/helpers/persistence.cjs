@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { fixture } = require('./sqlite.cjs');
 const { createDatabaseOwner } = require('../../build/engine-tests/src/database/databaseOwner.js');
 const { createApplicationReads } = require('../../build/engine-tests/src/database/applicationReads.js');
-const { createRepositoryPorts } = require('../../build/engine-tests/src/database/repositoryPersistence.js');
+const { createRepositoryPorts } = require('./isolatedRepositories.cjs');
 const { createPersistenceCoordinator } = require('../../build/engine-tests/src/application/persistenceCoordinator.js');
 
 const now = '2025-08-19T09:30:00.137+01:00';
@@ -35,18 +35,25 @@ function journalFixture(t) {
     const db = new DatabaseSync(path);
     opened.add(db);
     db.exec('CREATE TABLE IF NOT EXISTS slot (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT); INSERT OR IGNORE INTO slot VALUES (1,NULL);'
-      + 'CREATE TABLE IF NOT EXISTS acknowledgements (id TEXT PRIMARY KEY, domain TEXT NOT NULL, revision INTEGER NOT NULL);');
+      + 'CREATE TABLE IF NOT EXISTS acknowledgements (id TEXT PRIMARY KEY, domain TEXT NOT NULL, revision INTEGER NOT NULL, epoch TEXT);');
     const put = db.prepare('UPDATE slot SET body=? WHERE id=1 AND body IS ?');
+    const acknowledgement = id => db.prepare('SELECT domain,revision,epoch FROM acknowledgements WHERE id=?').get(id);
     return {
+      async hasAcknowledgement(receipt) {
+        const saved = acknowledgement(receipt.commandId);
+        return Boolean(saved && saved.domain === receipt.domain && saved.revision === receipt.committedRevision
+          && saved.epoch === (receipt.authorityEpoch ?? null));
+      },
       async read() { return db.prepare('SELECT body FROM slot WHERE id=1').get().body; },
       async compareAndSet(expected, value) { return put.run(value, expected).changes === 1; },
       async acknowledge(expected, sealed, receipt) {
         db.exec('BEGIN IMMEDIATE');
         try {
           if (put.run(sealed, expected).changes !== 1) { db.exec('ROLLBACK'); return { updated: false, first: false }; }
-          const old = db.prepare('SELECT domain,revision FROM acknowledgements WHERE id=?').get(receipt.commandId);
-          if (old) assert.deepEqual([old.domain, old.revision], [receipt.domain, receipt.committedRevision]);
-          else db.prepare('INSERT INTO acknowledgements VALUES (?,?,?)').run(receipt.commandId, receipt.domain, receipt.committedRevision);
+          const old = acknowledgement(receipt.commandId);
+          const epoch = receipt.authorityEpoch ?? null;
+          if (old) assert.deepEqual([old.domain, old.revision, old.epoch], [receipt.domain, receipt.committedRevision, epoch]);
+          else db.prepare('INSERT INTO acknowledgements VALUES (?,?,?,?)').run(receipt.commandId, receipt.domain, receipt.committedRevision, epoch);
           db.exec('COMMIT');
           return { updated: true, first: !old };
         } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
@@ -97,4 +104,4 @@ async function createPlayers(c, players, revision = 0) {
   }
   return revision;
 }
-module.exports = { now, dart, miss, quick, deferred, persistenceFixture, submit, createPlayers };
+module.exports = { now, dart, miss, quick, deferred, journalFixture, persistenceFixture, submit, createPlayers };

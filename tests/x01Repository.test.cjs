@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const { fixture } = require('./helpers/sqlite.cjs');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
 const { migrations } = require('../build/engine-tests/src/database/migrations.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createX01Repository } = require('../build/engine-tests/src/database/repositories/x01Repository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createX01Repository } = require('./helpers/isolatedRepositories.cjs');
 const { aggregatePlayerStats, getPlayerLegStats } = require('../build/engine-tests/src/utils/stats.js');
 
 const date = '2025-06-04T08:25:18.131+01:00';
@@ -58,7 +58,7 @@ test('migration 003 preserves schema-1 and schema-2 records, membership, and exi
     const file = fixture(t);
     const original = createDatabaseOwner(async () => file.open(), migrations.slice(0, version));
     if (version === 2) {
-      assert.equal((await createPlayerRepository(original).execute(player('a', 0))).status, 'committed');
+      assert.equal((await createPlayerRepository(original, version).execute(player('a', 0))).status, 'committed');
     } else {
       await original.query(run("INSERT INTO players(id,name,created_at) VALUES ('a','a','legacy')"));
     }
@@ -78,7 +78,7 @@ test('migration 003 preserves schema-1 and schema-2 records, membership, and exi
     assert.equal((await independent.getFirstAsync('PRAGMA user_version')).user_version, 3);
     assert.deepEqual(await independent.getAllAsync('PRAGMA foreign_key_check'), []);
     assert.equal((await independent.getFirstAsync('SELECT revision FROM game_revision')).revision, version - 1);
-    if (version === 2) assert.equal((await createPlayerRepository(owner).recover(player('a', 0))).status, 'committed');
+    if (version === 2) assert.equal((await createPlayerRepository(owner, 3).recover(player('a', 0))).status, 'committed');
   }
 });
 
@@ -472,7 +472,7 @@ test('version 003 rolls back an upgrade from either old version and reopens with
     const file = fixture(t);
     const old = createDatabaseOwner(async () => file.open(), migrations.slice(0, version));
     const oldCommand = player('a', 0);
-    if (version === 2) assert.equal((await createPlayerRepository(old).execute(oldCommand)).status, 'committed');
+    if (version === 2) assert.equal((await createPlayerRepository(old, version).execute(oldCommand)).status, 'committed');
     else await old.query(run("INSERT INTO players(id,name,created_at) VALUES ('a','Alice','before')"));
     await old.transaction([
       run("INSERT INTO x01_matches (id,start_score,status,created_at) VALUES ('m',501,'ABANDONED','before')"),
@@ -504,7 +504,7 @@ test('version 003 rolls back an upgrade from either old version and reopens with
     if (version === 2) {
       const stored = await independent.getFirstAsync('SELECT command_content FROM command_receipts WHERE command_id=?', [oldCommand.commandId]);
       assert.equal(stored.command_content, JSON.stringify([1, 'player', 'create', 0, ['a','a',null,null,0,date]]));
-      assert.equal((await createPlayerRepository(owner).recover(oldCommand)).status, 'committed');
+      assert.equal((await createPlayerRepository(owner, 3).recover(oldCommand)).status, 'committed');
     }
   }
 });

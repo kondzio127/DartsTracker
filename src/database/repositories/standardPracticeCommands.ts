@@ -2,7 +2,8 @@
 import { advancePracticeAttempt, changePractice } from '../../application/practiceOperations';
 import { clockTurn, validatePracticeObservation } from '../../engine/practiceAroundTheClock';
 import { clockTarget, type ClockProgress, type PracticeAttempt, type PracticeData, type PracticeObservation, type PracticeSession } from '../../types/practice';
-import type { GuardedRunRequest } from '../databaseOwner';
+import { allocateHistoryPosition } from './historyOrder';
+import type { GuardedRunRequest, SqlRow } from '../databaseOwner';
 import { bindableText, checkedFields, prepareIdentity, requiredText, type CommandIdentity } from './commandProtocol';
 import { count, participants, timestamp, write } from './practiceSql';
 import { replayVerified, type PracticeWorkspaceToken, type PracticeScoringContext, type VerifiedProgress } from './standardPracticeRecords';
@@ -14,7 +15,7 @@ export type StandardPracticeCommand = CommandIdentity & (
     | { kind: 'pause' | 'resume' | 'undo' | 'undo-winning' | 'done'; context: PracticeWorkspaceToken }
 );
 
-export type StandardRejection = 'player-not-found' | 'duplicate-session-id' | 'stale-input' | 'invalid-state' | 'invalid-attempt';
+export type StandardRejection = 'player-not-found' | 'duplicate-session-id' | 'stale-input' | 'invalid-state' | 'invalid-attempt' | 'history-limit';
 
 function token(value: PracticeWorkspaceToken): PracticeWorkspaceToken {
     return { sessionId: requiredText(value.sessionId, 'session ID'), inputRevision: count(value.inputRevision, 'input revision', 1) };
@@ -24,7 +25,7 @@ function matches(left: PracticeWorkspaceToken, right: PracticeWorkspaceToken) {
 }
 
 export function preparePractice(input: StandardPracticeCommand) {
-    const common = ['kind', 'commandId', 'expectedRevision'];
+    const common = ['kind', 'commandId', 'expectedRevision', 'authorityEpoch'];
     if (input?.kind === 'start') {
         checkedFields(input, [...common, 'sessionId', 'playerIds', 'now', 'replace'], 'Standard Practice start');
         const sessionId = requiredText(input.sessionId, 'session ID');
@@ -93,7 +94,7 @@ export interface WorkspaceState {
 interface Plan { writes: GuardedRunRequest[]; next?: VerifiedProgress }
 
 export function planPractice(command: StandardPracticeCommand, workspace: WorkspaceState | null, version: PracticeData['version'],
-    validPlayers: number, existing: boolean): Plan | StandardRejection {
+    validPlayers: number, existing: boolean, order: SqlRow | null): Plan | StandardRejection {
     const inputRevision = command.expectedRevision + 1;
     const current = workspace?.session;
     const progress = workspace?.progress;
@@ -112,9 +113,11 @@ export function planPractice(command: StandardPracticeCommand, workspace: Worksp
         if (!next?.current) return 'invalid-state';
 
         const writes: GuardedRunRequest[] = [];
-        if (current) {
-            writes.push(write(`UPDATE practice_sessions SET status='abandoned',ended_at=?,history_position=?
-                WHERE id=? AND status IN ('active','paused')`, [command.now, inputRevision, current.id]));
+        if (current && current.status !== 'completed') {
+            const allocation = allocateHistoryPosition('standard', order);
+            if (!allocation) return 'history-limit';
+            writes.push(allocation.advance, write(`UPDATE practice_sessions SET status='abandoned',ended_at=?,history_position=?
+                WHERE id=? AND status IN ('active','paused')`, [command.now, allocation.position, current.id]));
         }
         const started = next.current;
         writes.push(write(`INSERT INTO practice_sessions (id,mode,rules_revision,created_at,status,next_ordinal)
@@ -151,9 +154,12 @@ export function planPractice(command: StandardPracticeCommand, workspace: Worksp
         }
         const nextOrdinal = applied.attempt.ordinal + 1;
         const winner = applied.progress.winnerPlayerId;
-        writes.push(winner
+        const allocation = winner ? allocateHistoryPosition('standard', order) : null;
+        if (winner && !allocation) return 'history-limit';
+        if (allocation) writes.push(allocation.advance);
+        writes.push(allocation
             ? write(`UPDATE practice_sessions SET status='completed',ended_at=?,winner_player_id=?,history_position=?,next_ordinal=?
-                WHERE id=? AND status='active' AND next_ordinal=?`, [command.now, winner, inputRevision, nextOrdinal, id, current.nextOrdinal])
+                WHERE id=? AND status='active' AND next_ordinal=?`, [command.now, winner ?? null, allocation.position, nextOrdinal, id, current.nextOrdinal])
             : write("UPDATE practice_sessions SET next_ordinal=? WHERE id=? AND status='active' AND next_ordinal=? AND evidence_revision=?",
                 [nextOrdinal, id, current.nextOrdinal, evidenceRevision + 1]), updateToken);
         return { writes, next: after(id, nextOrdinal, applied.progress, evidenceRevision + 1,
@@ -166,11 +172,16 @@ export function planPractice(command: StandardPracticeCommand, workspace: Worksp
     if (!updated) return 'invalid-state';
     switch (command.kind) {
         case 'done': return { writes: [removeWorkspace('completed')] };
-        case 'abandon': return { writes: [
-            write(`UPDATE practice_sessions SET status='abandoned',ended_at=?,history_position=?
-                WHERE id=? AND status IN ('active','paused')`, [command.now, inputRevision, id]),
-            removeWorkspace('abandoned'),
-        ] };
+        case 'abandon': {
+            const allocation = allocateHistoryPosition('standard', order);
+            if (!allocation) return 'history-limit';
+            return { writes: [
+                allocation.advance,
+                write(`UPDATE practice_sessions SET status='abandoned',ended_at=?,history_position=?
+                    WHERE id=? AND status IN ('active','paused')`, [command.now, allocation.position, id]),
+                removeWorkspace('abandoned'),
+            ] };
+        }
         case 'resume': case 'pause': return { writes: [
             write('UPDATE practice_sessions SET status=? WHERE id=? AND status=? AND evidence_revision=?', [updated.current!.status, id, current.status, evidenceRevision]),
             updateToken,

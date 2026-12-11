@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const { fixture } = require('./helpers/sqlite.cjs');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
 const { migrations } = require('../build/engine-tests/src/database/migrations.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createX01Repository } = require('../build/engine-tests/src/database/repositories/x01Repository.js');
-const { createClassicRepository } = require('../build/engine-tests/src/database/repositories/classicRepository.js');
-const { createStandardPracticeRepository } = require('../build/engine-tests/src/database/repositories/standardPracticeRepository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createX01Repository } = require('./helpers/isolatedRepositories.cjs');
+const { createClassicRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createStandardPracticeRepository } = require('./helpers/isolatedRepositories.cjs');
 
 const now = '2025-04-03T11:35:07.012+01:00';
 const hit = { kind: 'reported-outcome', outcome: 'hit' };
@@ -51,10 +51,10 @@ test('migration 004 rolls back and retries from 1, 2 and 3 while preserving old 
     if (version === 1) {
       await old.query(run("INSERT INTO players(id,name,created_at) VALUES ('a','a','old')"));
     } else {
-      assert.equal((await createPlayerRepository(old).execute(cmd)).status, 'committed');
+      assert.equal((await createPlayerRepository(old, version).execute(cmd)).status, 'committed');
     }
     if (version === 3) {
-      const x01 = createX01Repository(old);
+      const x01 = createX01Repository(old, version);
       const started = await applied(x01, { kind: 'start-match', commandId: 'old-x01', expectedRevision: 1,
         matchId: 'old-match', legId: 'old-leg', now, config: { startScore: 40, playerIds: ['a'] } });
       await applied(x01, { kind: 'record-dart', commandId: 'old-x01-win', expectedRevision: 2, context: started.active.context,
@@ -85,7 +85,7 @@ test('migration 004 rolls back and retries from 1, 2 and 3 while preserving old 
     assert.equal(await independent.getFirstAsync("SELECT name FROM sqlite_master WHERE name='practice_sessions'"), null);
     assert.equal((await independent.getFirstAsync('SELECT id FROM players')).id, 'a');
     await owner.initialize();
-    assert.equal((await independent.getFirstAsync('PRAGMA user_version')).user_version, 4);
+    assert.equal((await independent.getFirstAsync('PRAGMA user_version')).user_version, 5);
     assert.deepEqual((await createX01Repository(owner).findMatch('old-match')).playerIds, ['a']);
     if (version > 1) assert.equal((await createPlayerRepository(owner).recover(cmd)).status, 'committed');
     if (version === 3) {
@@ -103,7 +103,7 @@ test('fresh schema enforces practice participant, slot, variant and lifecycle co
   let view = await f.standard.snapshot();
   assert.deepEqual(await f.standard.execute(standardStart(view, 'unknown', ['missing'])), { status: 'rejected', reason: 'player-not-found' });
   assert.deepEqual(await f.classic.execute(classicStart(view, 'unknown', 25, ['missing'])), { status: 'rejected', reason: 'player-not-found' });
-  assert.equal((await f.owner.query({ kind: 'first', sql: 'PRAGMA user_version' })).user_version, 4);
+  assert.equal((await f.owner.query({ kind: 'first', sql: 'PRAGMA user_version' })).user_version, 5);
   view = await applied(f.standard, standardStart(view, 'standard'));
   await applied(f.classic, classicStart(view, 'classic', 25));
   const invalid = [
@@ -450,13 +450,14 @@ test('Classic rejects a cross-workspace winner link and a malformed same-origin 
   view = await applied(f.classic, classicDart(view, true, 'current-win'));
   const undo = classicAction(view, 'undo');
   await assert.rejects(f.owner.query(run("UPDATE classic_workspace SET completed_session_id='different-win'")), /FOREIGN KEY/);
-  await f.owner.query(run("UPDATE classic_workspace SET completed_session_id='older-win'"));
+  await assert.rejects(f.owner.query(run("UPDATE classic_workspace SET completed_session_id='older-win'")), /FOREIGN KEY/);
   const independent = f.file.open();
+  await independent.runAsync("UPDATE classic_workspace SET completed_session_id='older-win'"); // Deliberate corruption via the independent connection with FKs off.
   const malformed = await durable(independent);
   assert.equal((await f.classic.execute(undo)).status, 'uncertain');
   assert.equal((await f.classic.recover(undo)).status, 'uncertain');
   assert.deepEqual(await durable(independent), malformed);
-  await f.owner.query(run("UPDATE classic_workspace SET completed_session_id='current-win'"));
+  await independent.runAsync("UPDATE classic_workspace SET completed_session_id='current-win'");
   const lastUndo = await independent.getFirstAsync("SELECT * FROM classic_undo WHERE input_revision=?", [view.workspace.context.inputRevision]);
   const beforeState = JSON.parse(lastUndo.previous_state);
   await independent.runAsync('UPDATE classic_undo SET previous_state=? WHERE input_revision=?',

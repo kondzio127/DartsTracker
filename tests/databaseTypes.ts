@@ -23,3 +23,16 @@ export function checkDatabaseRequestTypes() {
     const incorrect: Promise<SqlRow[]> = queryDatabase({ kind: 'first', sql: 'SELECT 1' });
     return { run, first, all, batch, incorrect };
 }
+
+// A typed read-only total cannot enter the modern X01 history or statistics input.
+import type { CompatibilityRecord } from '../src/database/repositories/historicalMembership';
+import type { Match } from '../src/types/domain';
+
+export function checkCompatibilityType() {
+    const origin = { archiveId: 'synthetic', nodeId: 2, parentNode: 1, siblingIndex: 0, valueRange: [4, 8] } as const;
+    const compatibility: CompatibilityRecord = { kind: 'x01-aggregate', origin,
+        visits: [{ source: origin, total: 40, checkout: 'legacy-reported' }] };
+    // @ts-expect-error Read-only aggregate evidence cannot be treated as an observed match.
+    const modern: Match = compatibility;
+    return modern;
+}

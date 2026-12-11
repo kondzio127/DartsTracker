@@ -20,9 +20,9 @@ const max = Number.MAX_SAFE_INTEGER;
 function draftDatabase(t, seedSchema4 = () => {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  assert.deepEqual(migrations.map(migration => migration.version), [1, 2, 3, 4]);
+  assert.deepEqual(migrations.map(migration => migration.version), [1, 2, 3, 4, 5]);
   db.exec('PRAGMA foreign_keys = ON');
-  for (const migration of migrations) db.exec(migration.sql);
+  for (const migration of migrations.slice(0, 4)) db.exec(migration.sql);
   seedSchema4(db);
   db.exec(proposal);
   return db;
@@ -234,20 +234,20 @@ test('empty bootstrap and safe-integer bounds leave receipt gaps visible', t => 
     .get(emptyBaseline, max).n < max - emptyBaseline, true);
 });
 
-test('schema-4 recovery accepts insufficient evidence for an imported authority', () => {
+test('isolated v1 recovery rejects unknown operations and imported envelopes', () => {
   const expected = 3;
   const input = prepareIdentity({ commandId: 'wanted', expectedRevision: expected }, 'player', 'set-hidden', ['p', true]);
   // Schema 4 has no field for the durable epoch and cannot distinguish a restored slot.
   assert.equal(receiptState(input, expected, [], false), undefined);
   assert.throws(() => receiptState(input, expected + 1, [], false), /no receipt/);
-  assert.deepEqual(receiptState(input, expected + 1, [{
+  assert.throws(() => receiptState(input, expected + 1, [{
     command_id: 'other', committed_revision: expected + 1,
     command_content: JSON.stringify([1, 'player', 'unsupported-operation', expected, []]),
-  }], false), { status: 'stale', revision: expected + 1 });
+  }], false), /Invalid canonical receipt mutation/);
   assert.throws(() => receiptState(input, expected + 1, [{
     command_id: 'wanted', committed_revision: expected + 1,
     command_content: JSON.stringify([2, authorityEpoch, 'player', 'set-hidden', expected, ['p', true]]),
-  }], false), /Invalid stored command content/);
+  }], false), /Invalid canonical receipt envelope/);
 });
 
 test('imported receipt horizon and epoch gates keep retry, stale and gap cases disjoint', () => {

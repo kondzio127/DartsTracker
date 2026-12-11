@@ -4,14 +4,15 @@ import type { Leg, Match } from '../../types/domain';
 import type { ValidationError } from '../../types/scoring';
 import { validateDetailedDartInput } from '../../engine/scoringValidation';
 import {
-    bindableText, checkedFields, commandWrites, prepareIdentity, readReceipts, readRevision,
-    receiptState, requiredText, revisionNumber, type PreparedIdentity, type RepositoryDatabase,
+    bindableText, checkedFields, commandFailure, prepareIdentity, readRevision,
+    requiredText, revisionNumber, type PreparedIdentity, type CommandAuthority, type CommandFailure,
 } from './commandProtocol';
 import {
     activeHistoryReads, activeReads, dartRecord, decodeActive, integer, restoreX01, latestDartsRead, latestSequenceRead, latestVisitRead,
     legRecord, legWins, matchSummary, text, visitRecord, visitsByLeg,
     type X01DartRecord, type X01InputContext, type X01MatchSummary, type X01Restoration, type X01Snapshot, type X01VisitRecord,
 } from './x01Records';
+import { reservedHistoryRoot } from './historicalMembership';
 import { planX01, type X01Command, type X01Rejection } from './x01Writes';
 
 export type { X01Command, X01Rejection } from './x01Writes';
@@ -23,7 +24,7 @@ export type X01CommandResult =
     | { status: 'stale'; revision: number }
     | { status: 'conflict' }
     | { status: 'rejected'; reason: X01Rejection; error?: ValidationError }
-    | { status: 'uncertain'; cause: unknown };
+    | CommandFailure;
 
 export interface X01Repository {
     listMatches(): Promise<X01MatchSummary[]>;
@@ -34,11 +35,11 @@ export interface X01Repository {
     snapshot(): Promise<X01Snapshot>;
     restoreActive(): Promise<X01Restoration>;
     execute(command: X01Command): Promise<X01CommandResult>;
-    recover(command: X01Command): Promise<X01CommandResult>;
+    recover(command: X01Command, sealed?: boolean): Promise<X01CommandResult>;
 }
 
 type Prepared = { command: X01Command; identity: PreparedIdentity };
-const baseFields = ['kind', 'commandId', 'expectedRevision'];
+const baseFields = ['kind', 'commandId', 'expectedRevision', 'authorityEpoch'];
 
 function positiveInteger(value: unknown, field: string): number {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new TypeError(field + ' must be a positive safe integer');
@@ -124,12 +125,13 @@ function historyReads(matchId: string, legId?: string, archived = false) {
     ] as const;
 }
 
-function planReads(command: X01Command): AllRequest[] {
+function planReads(command: X01Command, imported: boolean): AllRequest[] {
     if (command.kind === 'start-match' || command.kind === 'delete-match') {
         const reads: AllRequest[] = [{ kind: 'all', sql: 'SELECT id FROM x01_matches WHERE id = ?', params: [command.matchId] }];
         if (command.kind === 'start-match') {
             const ids = command.config.playerIds;
             reads.push({ kind: 'all', sql: 'SELECT count(*) AS count FROM players WHERE id IN (' + ids.map(() => '?').join(', ') + ')', params: ids });
+            if (imported) reads.push({ ...reservedHistoryRoot('x01_matches', command.matchId, true), kind: 'all' });
         }
         return reads;
     }
@@ -138,19 +140,72 @@ function planReads(command: X01Command): AllRequest[] {
     return [latestVisitRead, latestDartsRead];
 }
 
-export function createX01Repository(database: RepositoryDatabase): X01Repository {
+export function createX01Repository(authority: CommandAuthority): X01Repository {
+    const { database } = authority;
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown): Promise<X01CommandResult> {
         try {
-            const [revisionRow, receipts, ...workspace] = await database.transaction([readRevision, readReceipts(identity), ...activeReads]);
+            const [revisionRow, authorityRow, receipts, ...workspace] = await database.transaction([...authority.reads(identity), ...activeReads]);
             const revision = revisionNumber(revisionRow);
-            const receipt = receiptState(identity, revision, receipts, acknowledged);
+            const receipt = authority.observe(identity, revision, authorityRow, receipts, acknowledged);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision);
             if (receipt?.status === 'committed') {
                 return { ...receipt, snapshot: { revision, active: decodeActive(...workspace)?.view ?? null } };
             }
-            return receipt ?? { status: 'retryable', revision, cause };
+            if (receipt) return receipt;
+            if (authority.epoch !== undefined) decodeActive(...workspace);
+            return { status: 'retryable', revision, cause };
         } catch (error) {
-            return { status: 'uncertain', cause: error };
+            return commandFailure(error);
         }
+    }
+
+    async function process(input: X01Command, recoverOnly = false, sealed = false): Promise<X01CommandResult> {
+        const prepared = prepareX01Command(input);
+        if ('status' in prepared) return prepared;
+        const { identity, command } = prepared;
+        let writes;
+        try {
+            const [revisionRow, authorityRow, receipts, head, members, scores, draft, archived, ...extra] = await database.transaction([
+                ...authority.reads(identity), ...activeReads,
+                ...planReads(command, authority.epoch !== undefined), ...(recoverOnly ? activeHistoryReads : []),
+            ]);
+            const revision = revisionNumber(revisionRow);
+            const receipt = authority.observe(identity, revision, authorityRow, receipts, sealed);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt && receipt.status !== 'committed') return receipt;
+            const active = decodeActive(head, members, scores, draft, archived);
+            if (receipt) return { ...receipt, snapshot: { revision, active: active?.view ?? null } };
+
+            if (recoverOnly) {
+                const [visits, darts] = extra.slice(-2);
+                restoreX01(active, visits, darts);
+            }
+            const [first, second, reserved] = extra;
+            const lifecycleTarget = command.kind === 'start-match' || command.kind === 'delete-match';
+            const latest = lifecycleTarget ? undefined : first?.[0];
+            const correction = command.kind === 'undo-dart' || command.kind === 'reopen-visit' || command.kind === 'clear-visit';
+            writes = planX01(command, active, {
+                targetExists: !!first?.[0] || (command.kind === 'start-match' && authority.epoch !== undefined && !!reserved?.[0]),
+                participantCount: command.kind === 'start-match' ? integer(second[0], 'count') : 0,
+                latestSequence: latest ? integer(latest, 'sequence') : 0,
+                correction: correction && latest ? {
+                    record: visitRecord(latest, second.map(dartRecord)),
+                    previousRemaining: integer(latest, 'previous_remaining'),
+                } : null,
+            });
+            if (typeof writes === 'string') return { status: 'rejected', reason: writes };
+        } catch (error) {
+            return commandFailure(error);
+        }
+        if (recoverOnly) return { status: 'retryable', revision: identity.expectedRevision };
+        try {
+            await authority.commit(identity, writes);
+        } catch (error) {
+            const failure = commandFailure(error);
+            if (failure.status === 'quarantined') return failure;
+            return reconcile(identity, false, error);
+        }
+        return reconcile(identity, true);
     }
 
     return {
@@ -212,48 +267,11 @@ export function createX01Repository(database: RepositoryDatabase): X01Repository
             const info = decodeActive(head, members, scores, draft, legs);
             return { revision, active: restoreX01(info, visits, darts) };
         },
-        async execute(input) {
+        execute: input => process(input),
+        async recover(input, sealed = false) {
+            if (authority.epoch !== undefined) return process(input, true, sealed);
             const prepared = prepareX01Command(input);
-            if ('status' in prepared) return prepared;
-            const { identity, command } = prepared;
-            let writes;
-            try {
-                const [revisionRow, receipts, head, members, scores, draft, archived, ...extra] = await database.transaction([
-                    readRevision, readReceipts(identity), ...activeReads, ...planReads(command),
-                ]);
-                const revision = revisionNumber(revisionRow);
-                const receipt = receiptState(identity, revision, receipts, false);
-                if (receipt && receipt.status !== 'committed') return receipt;
-                const active = decodeActive(head, members, scores, draft, archived);
-                if (receipt) return { ...receipt, snapshot: { revision, active: active?.view ?? null } };
-
-                const [first, second] = extra;
-                const lifecycleTarget = command.kind === 'start-match' || command.kind === 'delete-match';
-                const latest = lifecycleTarget ? undefined : first?.[0];
-                const correction = command.kind === 'undo-dart' || command.kind === 'reopen-visit' || command.kind === 'clear-visit';
-                writes = planX01(command, active, {
-                    targetExists: !!first?.[0],
-                    participantCount: command.kind === 'start-match' ? integer(second[0], 'count') : 0,
-                    latestSequence: latest ? integer(latest, 'sequence') : 0,
-                    correction: correction && latest ? {
-                        record: visitRecord(latest, second.map(dartRecord)),
-                        previousRemaining: integer(latest, 'previous_remaining'),
-                    } : null,
-                });
-                if (typeof writes === 'string') return { status: 'rejected', reason: writes };
-            } catch (error) {
-                return { status: 'uncertain', cause: error };
-            }
-            try {
-                await database.transaction([...commandWrites(identity), ...writes]);
-            } catch (error) {
-                return reconcile(identity, false, error);
-            }
-            return reconcile(identity, true);
-        },
-        async recover(input) {
-            const prepared = prepareX01Command(input);
-            return 'status' in prepared ? prepared : reconcile(prepared.identity, false);
+            return 'status' in prepared ? prepared : reconcile(prepared.identity, sealed);
         },
     };
 }

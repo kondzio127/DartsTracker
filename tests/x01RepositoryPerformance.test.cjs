@@ -6,8 +6,8 @@ const os = require('node:os');
 const { performance } = require('node:perf_hooks');
 const { fixture } = require('./helpers/sqlite.cjs');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createX01Repository } = require('../build/engine-tests/src/database/repositories/x01Repository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createX01Repository } = require('./helpers/isolatedRepositories.cjs');
 const { latestSequenceRead, latestVisitRead } = require('../build/engine-tests/src/database/repositories/x01Records.js');
 
 const date = '2025-05-05T11:00:00Z';

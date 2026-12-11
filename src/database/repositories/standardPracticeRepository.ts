@@ -3,9 +3,11 @@ import { clockTurn } from '../../engine/practiceAroundTheClock';
 import type { PracticeSession, PracticeData } from '../../types/practice';
 import type { SqlRow } from '../databaseOwner';
 import {
-    bindableText, commandWrites, readReceipts, readRevision, receiptState, revisionNumber,
-    type PreparedIdentity, type RepositoryDatabase,
+    bindableText, commandFailure, readRevision, revisionNumber,
+    type PreparedIdentity, type CommandAuthority,
 } from './commandProtocol';
+import { reservedHistoryRoot } from './historicalMembership';
+import { historyPosition } from './historyOrder';
 import { count, matchingPlayers, text, type PracticeWriteResult } from './practiceSql';
 import { planPractice, preparePractice, type StandardPracticeCommand, type StandardRejection, type WorkspaceState } from './standardPracticeCommands';
 import {
@@ -24,7 +26,7 @@ export interface StandardPracticeRepository {
     snapshot(): Promise<StandardPracticeSnapshot>;
     restoreWorkspace(): Promise<StandardPracticeRestoration>;
     execute(command: StandardPracticeCommand): Promise<Result>;
-    recover(command: StandardPracticeCommand): Promise<Result>;
+    recover(command: StandardPracticeCommand, sealed?: boolean): Promise<Result>;
 }
 
 export function payloadVersion(row: SqlRow | null): PracticeData['version'] {
@@ -61,7 +63,8 @@ export function standardView(revision: number, version: PracticeData['version'],
     return { revision, version, workspace: { token: state.token, session, progress, input } };
 }
 
-export function createStandardPracticeRepository(database: RepositoryDatabase): StandardPracticeRepository {
+export function createStandardPracticeRepository(authority: CommandAuthority): StandardPracticeRepository {
+    const { database } = authority;
     // This holds only the last verified progress, never the attempt history.
     // A changed workspace token or evidence revision forces replay from the same read batch.
     let memo: VerifiedProgress | undefined;
@@ -75,18 +78,20 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown, candidate?: VerifiedProgress): Promise<Result> {
         const prior = candidate ?? memo;
         try {
-            const [row, receipts, format, head, members, attempts] = await database.transaction([
-                readRevision, readReceipts(identity), ...workspaceReads(prior),
+            const [row, authorityRow, receipts, format, head, members, attempts] = await database.transaction([
+                ...authority.reads(identity), ...workspaceReads(prior),
             ]);
             const revision = revisionNumber(row);
-            const receipt = receiptState(identity, revision, receipts, acknowledged);
+            const receipt = authority.observe(identity, revision, authorityRow, receipts, acknowledged);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision);
             if (receipt && receipt.status !== 'committed') return receipt;
             // A candidate is usable only after its matching receipt is verified.
             const version = payloadVersion(format);
             const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
             remember(state, version);
-            return receipt ? { ...receipt, snapshot: standardView(revision, version, state) } : { status: 'retryable', revision, cause };
-        } catch (error) { return { status: 'uncertain', cause: error }; }
+            if (receipt) return { ...receipt, snapshot: standardView(revision, version, state) };
+            return { status: 'retryable', revision, cause };
+        } catch (error) { return commandFailure(error); }
     }
 
     async function readCurrent(full: boolean) {
@@ -98,6 +103,40 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
         remember(state, version);
         return { snapshot: standardView(revision, version, state), state };
     }
+
+    async function process(input: StandardPracticeCommand, recoverOnly = false, sealed = false): Promise<Result> {
+        const { identity, command } = preparePractice(input);
+        const prior = recoverOnly || command.kind === 'undo' || command.kind === 'undo-winning' ? undefined : memo;
+        let plan;
+        try {
+            const [row, authorityRow, receipts, format, head, members, attempts, order, ...extras] = await database.transaction([
+                ...authority.reads(identity), ...workspaceReads(prior), historyPosition('standard'),
+                ...(command.kind === 'start' ? [matchingPlayers(command.playerIds, true), {
+                    kind: 'all', sql: 'SELECT id FROM practice_sessions WHERE id=?', params: [command.sessionId],
+                } as const, reservedHistoryRoot('practice_sessions', command.sessionId, authority.epoch !== undefined)] : []),
+            ]);
+            const revision = revisionNumber(row);
+            const receipt = authority.observe(identity, revision, authorityRow, receipts, sealed);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt && receipt.status !== 'committed') return receipt;
+            const version = payloadVersion(format);
+            const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
+            remember(state, version);
+            if (receipt) return { ...receipt, snapshot: standardView(revision, version, state) };
+            plan = planPractice(command, state, version, Array.isArray(extras[0]) ? extras[0].length : 0,
+                (Array.isArray(extras[1]) && extras[1].length > 0) || !!extras[2], order);
+            if (typeof plan === 'string') return { status: 'rejected', reason: plan };
+        } catch (error) { return commandFailure(error); }
+        if (recoverOnly) return { status: 'retryable', revision: identity.expectedRevision };
+        try { await authority.commit(identity, plan.writes); }
+        catch (error) {
+            const failure = commandFailure(error);
+            if (failure.status === 'quarantined') return failure;
+            return reconcile(identity, false, error, plan.next);
+        }
+        return reconcile(identity, true, undefined, plan.next);
+    }
+
 
     return {
         async listHistory() {
@@ -129,31 +168,10 @@ export function createStandardPracticeRepository(database: RepositoryDatabase): 
             return { ...snapshot, ...(state?.session.status === 'completed' ? { review: state.session }
                 : state ? { current: state.session } : {}) };
         },
-        async execute(input) {
-            const { identity, command } = preparePractice(input);
-            const prior = command.kind === 'undo' || command.kind === 'undo-winning' ? undefined : memo;
-            let plan;
-            try {
-                const [row, receipts, format, head, members, attempts, ...extras] = await database.transaction([
-                    readRevision, readReceipts(identity), ...workspaceReads(prior),
-                    ...(command.kind === 'start' ? [matchingPlayers(command.playerIds, true), {
-                        kind: 'all', sql: 'SELECT id FROM practice_sessions WHERE id=?', params: [command.sessionId],
-                    } as const] : []),
-                ]);
-                const revision = revisionNumber(row);
-                const receipt = receiptState(identity, revision, receipts, false);
-                if (receipt && receipt.status !== 'committed') return receipt;
-                const version = payloadVersion(format);
-                const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
-                remember(state, version);
-                if (receipt) return { ...receipt, snapshot: standardView(revision, version, state) };
-                plan = planPractice(command, state, version, extras[0]?.length ?? 0, (extras[1]?.length ?? 0) !== 0);
-                if (typeof plan === 'string') return { status: 'rejected', reason: plan };
-            } catch (error) { return { status: 'uncertain', cause: error }; }
-            try { await database.transaction([...commandWrites(identity), ...plan.writes]); }
-            catch (error) { return reconcile(identity, false, error, plan.next); }
-            return reconcile(identity, true, undefined, plan.next);
+        execute: input => process(input),
+        recover(input, sealed = false) {
+            if (authority.epoch !== undefined) return process(input, true, sealed);
+            return reconcile(preparePractice(input).identity, sealed);
         },
-        recover(input) { return reconcile(preparePractice(input).identity, false); },
     };
 }

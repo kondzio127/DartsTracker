@@ -1,5 +1,8 @@
 import { migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
-import { runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
+import type { AuthorityContext } from './repositories/authorityState';
+import { scanImportedReceipts } from './repositories/receiptEvidence';
+import { AffectedRowCountError, runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
+export { AffectedRowCountError } from './transactionBoundary';
 
 export type SqlValue = string | number | null | Uint8Array;
 export type SqlParams = SqlValue[];
@@ -22,13 +25,6 @@ type QueryResult<Row> = RunResult | Row | null | Row[];
 interface QueuedStatement extends SqlStatement {
     readonly kind: TransactionRequest['kind'];
     readonly expectedChanges?: number;
-}
-
-export class AffectedRowCountError extends Error {
-    constructor(readonly statementIndex: number, readonly expected: number, readonly actual: number) {
-        super(`Statement ${statementIndex} expected ${expected} affected rows but changed ${actual}`);
-        this.name = 'AffectedRowCountError';
-    }
 }
 
 /** Validate and snapshot before queueing: callbacks are never invoked or queued. */
@@ -122,6 +118,15 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         return initialization;
     }
 
+    async function handleTransactionError(db: DatabaseConnection, error: unknown): Promise<never> {
+        if (error instanceof TransactionOutcomeUnknownError) {
+            connectionToClose = db;
+            initialization = undefined;
+            await closeQuarantinedConnection().catch(() => undefined);
+        }
+        throw error;
+    }
+
     function enqueue<T>(task: () => Promise<T>): Promise<T> {
         const result = queue.then(task);
         queue = result.catch(() => undefined);
@@ -167,19 +172,29 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     }
                 });
             } catch (error) {
-                if (error instanceof TransactionOutcomeUnknownError) {
-                    connectionToClose = db;
-                    initialization = undefined;
-                    await closeQuarantinedConnection().catch(() => undefined);
-                }
-                throw error;
+                await handleTransactionError(db, error);
             }
             // Each result has the same index and kind as its validated request.
             return results as BatchResults<Requests>;
         });
     }
 
+    function verifyImportedReceipts(context: Extract<AuthorityContext, { kind: 'imported' }>) {
+        return enqueue(async () => {
+            const db = await connection();
+            let verified: Awaited<ReturnType<typeof scanImportedReceipts>> | undefined;
+            try {
+                await runTransaction(db, async () => { verified = await scanImportedReceipts(db, context); });
+            } catch (error) {
+                await handleTransactionError(db, error);
+            }
+            if (!verified) throw new Error('Receipt verification returned no result');
+            return verified;
+        });
+    }
+
     return {
+        verifyImportedReceipts,
         initialize: (): Promise<void> => enqueue(async () => { await connection(); }),
         query,
         transaction,

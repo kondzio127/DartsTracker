@@ -1,25 +1,23 @@
 
 import type { createDatabaseOwner, GuardedRunRequest, SqlRow } from '../databaseOwner';
+import { AffectedRowCountError } from '../transactionBoundary';
+import { AuthorityQuarantine, authorityWritePredicate, readAuthority, requireAuthority, type AuthorityContext } from './authorityState';
+import { canonicalReceipt } from './canonicalReceipt';
+import { readRevision, revisionNumber, validateReceipt } from './receiptEvidence';
+export { readRevision, revisionNumber };
+export type { AuthorityContext };
 
-export type RepositoryDatabase = Pick<ReturnType<typeof createDatabaseOwner>, 'query' | 'transaction'>;
+export type RepositoryDatabase = Pick<ReturnType<typeof createDatabaseOwner>, 'query' | 'transaction'>
+    & Partial<Pick<ReturnType<typeof createDatabaseOwner>, 'verifyImportedReceipts'>>;
 
 export interface CommandIdentity {
     readonly commandId: string;
     readonly expectedRevision: number;
+    readonly authorityEpoch?: string;
 }
 
 export interface PreparedIdentity extends CommandIdentity {
     readonly content: string;
-}
-
-export const readRevision = { kind: 'first', sql: 'SELECT revision FROM game_revision WHERE id = 1' } as const;
-
-export function revisionNumber(row: SqlRow | null): number {
-    const revision = row?.revision;
-    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
-        throw new Error('Missing or invalid game revision');
-    }
-    return revision;
 }
 
 export function bindableText(value: unknown, field: string): string {
@@ -57,49 +55,134 @@ export function prepareIdentity(command: CommandIdentity, namespace: RepositoryN
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
         throw new TypeError('Expected revision must be a nonnegative safe integer with room to advance');
     }
-    return { commandId, expectedRevision, content: JSON.stringify([1, namespace, kind, expectedRevision, mutation]) };
+    const { authorityEpoch } = command;
+    return { commandId, expectedRevision, authorityEpoch,
+        content: JSON.stringify(authorityEpoch === undefined
+            ? [1, namespace, kind, expectedRevision, mutation]
+            : [2, authorityEpoch, namespace, kind, expectedRevision, mutation]) };
 }
 
-export function commandWrites(command: PreparedIdentity): GuardedRunRequest[] {
-    return [
-        { kind: 'run', expectedChanges: 1, sql: 'UPDATE game_revision SET revision = revision + 1 WHERE id = 1 AND revision = ?',
-            params: [command.expectedRevision] },
-        { kind: 'run', expectedChanges: 1,
-            sql: 'INSERT INTO command_receipts (command_id, command_content, committed_revision) VALUES (?, ?, ?) ON CONFLICT(command_id) DO NOTHING',
-            params: [command.commandId, command.content, command.expectedRevision + 1] },
-    ];
+export type ReceiptState = { status: 'committed'; committedRevision: number } | { status: 'conflict' } | { status: 'stale'; revision: number };
+
+export function receiptState(command: PreparedIdentity, revision: number, receipts: SqlRow[], acknowledged: boolean,
+    floor = 0, epoch?: string): ReceiptState | undefined {
+    if (command.authorityEpoch !== epoch) throw new AuthorityQuarantine('epoch');
+    if (command.expectedRevision < floor) throw new AuthorityQuarantine('pre-baseline');
+    const expectedSlot = command.expectedRevision + 1;
+    try {
+        if (epoch !== undefined && command.expectedRevision > revision) throw new Error('Command expects a future revision');
+        const seen = receipts.map(row => validateReceipt(row, revision, floor, epoch));
+        const sameId = seen.find(row => row.id === command.commandId);
+        const occupant = seen.find(row => row.slot === expectedSlot);
+        const relevant = (sameId ? 1 : 0) + (occupant && occupant !== sameId ? 1 : 0);
+        if (seen.length !== relevant) throw new Error('Unexpected receipt lookup result');
+        if (sameId?.content === command.content && sameId === occupant) {
+            return { status: 'committed', committedRevision: expectedSlot };
+        }
+        if (acknowledged) throw new Error('Exact committed command receipt could not be found');
+        if (expectedSlot <= revision && !occupant) throw new Error('Advanced game revision has no receipt for the expected command slot');
+        if (sameId) return { status: 'conflict' };
+        if (occupant || command.expectedRevision > revision) return { status: 'stale', revision };
+    } catch (error) {
+        if (epoch !== undefined) throw new AuthorityQuarantine('receipt', error);
+        throw error;
+    }
 }
 
-export function readReceipts(command: PreparedIdentity) {
-    return { kind: 'all', sql: 'SELECT command_id, command_content, committed_revision FROM command_receipts WHERE command_id = ? OR committed_revision = ?',
-        params: [command.commandId, command.expectedRevision + 1] } as const;
+export type CommandFailure =
+    | { status: 'uncertain'; cause: unknown }
+    | { status: 'quarantined'; reason: AuthorityQuarantine['reason']; cause: unknown };
+
+export function commandFailure(cause: unknown): CommandFailure {
+    return cause instanceof AuthorityQuarantine
+        ? { status: 'quarantined', reason: cause.reason, cause }
+        : { status: 'uncertain', cause };
 }
 
-type ReceiptState = { status: 'committed'; committedRevision: number } | { status: 'conflict' } | { status: 'stale'; revision: number };
+export function createCommandAuthority(database: RepositoryDatabase, context: AuthorityContext) {
+    let verifiedRevision: number | undefined;
+    let verifying: Promise<void> | undefined;
+    let generation = 0;
+    function invalidate() { verifiedRevision = undefined; generation++; }
 
-export function receiptState(command: PreparedIdentity, revision: number, receipts: SqlRow[], acknowledged: boolean): ReceiptState | undefined {
-    const committedRevision = command.expectedRevision + 1;
-    for (const receipt of receipts) {
-        requiredText(receipt.command_id, 'Stored command ID');
-        if (typeof receipt.command_content !== 'string' || typeof receipt.committed_revision !== 'number'
-            || !Number.isSafeInteger(receipt.committed_revision) || receipt.committed_revision < 1
-            || receipt.committed_revision > revision) throw new Error('Invalid command receipt or game revision');
-        const content: unknown = JSON.parse(receipt.command_content);
-        if (!Array.isArray(content) || content.length !== 5 || content[0] !== 1
-            || !repositoryNamespaces.some(namespace => namespace === content[1]) || typeof content[2] !== 'string' || content[2].trim() === ''
-            || content[3] !== receipt.committed_revision - 1 || !Array.isArray(content[4])) {
-            throw new Error('Invalid stored command content');
+    async function verifyInterval() {
+        if (context.kind !== 'imported') return;
+        if (!database.verifyImportedReceipts) throw new AuthorityQuarantine('authority');
+        const ticket = generation;
+        verifying ??= database.verifyImportedReceipts(context).then(({ revision }) => {
+            if (ticket === generation) verifiedRevision = revision;
+        }).finally(() => { verifying = undefined; });
+        await verifying;
+    }
+
+    async function checkReady(revision: number) {
+        if (context.kind === 'imported' && verifiedRevision !== revision) {
+            await verifyInterval();
+            if (verifiedRevision !== revision) throw new AuthorityQuarantine('authority');
         }
     }
-    const receipt = receipts.find(row => row.command_id === command.commandId);
-    if (receipt) {
-        if (receipt.command_content !== command.content) return { status: 'conflict' };
-        if (receipt.committed_revision !== committedRevision) throw new Error('Command receipt and game revision disagree');
-        return { status: 'committed', committedRevision };
+
+    function inspect(revision: number, row: SqlRow | null) {
+        return requireAuthority(context, row, revision);
     }
-    if (acknowledged) throw new Error('Committed command receipt could not be found');
-    if (revision >= committedRevision && receipts.length === 0) {
-        throw new Error('Advanced game revision has no receipt for the expected command slot');
+
+    function observe(command: PreparedIdentity, revision: number, row: SqlRow | null, receipts: SqlRow[], sealed: boolean) {
+        const { floor, epoch } = inspect(revision, row);
+        return receiptState(command, revision, receipts, sealed, floor, epoch);
     }
-    if (revision !== command.expectedRevision) return { status: 'stale', revision };
+
+    function reads(command: PreparedIdentity) {
+        return [readRevision, readAuthority(context),
+            { kind: 'all', sql: 'SELECT command_id, command_content, committed_revision FROM command_receipts WHERE command_id = ? OR committed_revision = ?',
+                params: [command.commandId, command.expectedRevision + 1] }] as const;
+    }
+
+    async function commit(command: PreparedIdentity, writes: GuardedRunRequest[]) {
+        if (context.kind === 'imported') {
+            if (command.authorityEpoch !== context.manifest.authorityEpoch) throw new AuthorityQuarantine('epoch');
+            await checkReady(command.expectedRevision);
+        }
+        const predicate = authorityWritePredicate(context);
+        if (context.kind === 'isolated-legacy' && command.authorityEpoch !== undefined) {
+            throw new AuthorityQuarantine('epoch');
+        }
+        canonicalReceipt(command.content, command.authorityEpoch);
+        const guard = context.kind === 'imported' ? [context.lease.writeGuard()] : [];
+        if (guard.length && guard[0].expectedChanges !== 1) throw new AuthorityQuarantine('authority');
+        const ticket = generation;
+        try {
+            await database.transaction([
+                ...guard,
+                { kind: 'run', expectedChanges: 1,
+                    sql: 'UPDATE game_revision SET revision = revision + 1 WHERE id = 1 AND revision = ? AND ' + predicate.sql,
+                    params: [command.expectedRevision, ...predicate.params] },
+                { kind: 'run', expectedChanges: 1,
+                    sql: 'INSERT INTO command_receipts (command_id, command_content, committed_revision) VALUES (?, ?, ?) ON CONFLICT(command_id) DO NOTHING',
+                    params: [command.commandId, command.content, command.expectedRevision + 1] },
+                ...writes,
+            ]);
+            if (context.kind === 'imported' && ticket === generation && verifiedRevision === command.expectedRevision) {
+                verifiedRevision = command.expectedRevision + 1;
+            }
+        } catch (error) {
+            invalidate();
+            if (guard.length && error instanceof AffectedRowCountError && error.statementIndex === 0) {
+                throw new AuthorityQuarantine('authority', error);
+            }
+            throw error;
+        }
+    }
+
+    async function probe(command: PreparedIdentity, sealed = false) {
+        const [row, authority, receipts] = await database.transaction(reads(command));
+        return observe(command, revisionNumber(row), authority, receipts, sealed);
+    }
+
+    return {
+        database, reads, observe, probe, checkReady, commit, invalidate, inspect,
+        read: readAuthority(context),
+        epoch: context.kind === 'imported' ? context.manifest.authorityEpoch : undefined,
+    };
 }
+
+export type CommandAuthority = ReturnType<typeof createCommandAuthority>;

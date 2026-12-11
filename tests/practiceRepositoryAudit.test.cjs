@@ -8,9 +8,9 @@ storage.restore();
 const { capturePracticeInput } = require('../build/engine-tests/src/application/practiceOperations.js');
 const { getPracticePlayerStats, getPracticeCompletionStats } = require('../build/engine-tests/src/utils/practiceStats.js');
 const { createDatabaseOwner } = require('../build/engine-tests/src/database/databaseOwner.js');
-const { createPlayerRepository } = require('../build/engine-tests/src/database/repositories/playerRepository.js');
-const { createClassicRepository } = require('../build/engine-tests/src/database/repositories/classicRepository.js');
-const { createStandardPracticeRepository } = require('../build/engine-tests/src/database/repositories/standardPracticeRepository.js');
+const { createPlayerRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createClassicRepository } = require('./helpers/isolatedRepositories.cjs');
+const { createStandardPracticeRepository } = require('./helpers/isolatedRepositories.cjs');
 
 const now = '2025-09-11T09:30:00Z';
 const players = ['a', 'b', 'c', 'd'];

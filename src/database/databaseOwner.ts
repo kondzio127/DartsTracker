@@ -75,7 +75,8 @@ export interface DatabaseConnection {
 export const BUSY_TIMEOUT_MS = 3000;
 
 /** One owner per file. No connection or transaction-control methods escape this closure. */
-export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, definitions: readonly Migration[] = migrations) {
+export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, definitions: readonly Migration[] = migrations,
+    ownership: 'ordinary' | 'private-historical-staging' = 'ordinary') {
     let initialization: Promise<DatabaseConnection> | undefined;
     let connectionIdentity = {};
     let connectionToClose: DatabaseConnection | undefined;
@@ -99,6 +100,17 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     const latest = supportedVersion(definitions);
                     const version = await readSchemaVersion(db);
                     if (version > latest) throw new Error(`Database version ${version} is newer than supported version ${latest}`);
+                    if (ownership === 'ordinary' && await db.getFirstAsync(
+                        "SELECT 1 FROM sqlite_schema WHERE name='historical_stage_progress'")) {
+                        throw new Error('Private historical stage cannot be opened for gameplay');
+                    }
+                    if (ownership === 'private-historical-staging') {
+                        const empty = version === 0 && !await db.getFirstAsync(
+                            "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1");
+                        const unclaimed = version === 5 && latest === 5 && !await db.getFirstAsync(
+                            'SELECT 1 FROM historical_authority UNION ALL SELECT 1 FROM historical_import_manifest LIMIT 1');
+                        if (!empty && !unclaimed) throw new Error('Historical staging requires a new or unclaimed schema 005 file');
+                    }
                     await db.execAsync(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
                     if ((await db.getFirstAsync<{ foreign_keys: number }>('PRAGMA foreign_keys'))?.foreign_keys !== 1) {
                         throw new Error('SQLite foreign keys are not enabled');
@@ -239,6 +251,11 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         receiptContinuity,
         commitImportedCommand,
         initialize: (): Promise<void> => enqueue(async () => { await connection(); }),
+        close: (): Promise<void> => enqueue(async () => {
+            if (initialization) connectionToClose = await initialization;
+            initialization = undefined;
+            await closeQuarantinedConnection();
+        }),
         query,
         transaction,
     };

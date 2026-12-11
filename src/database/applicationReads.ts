@@ -113,7 +113,8 @@ const bootstrapReads = [
 const allHistoryReads = [...x01HistoryReads(), ...classicHistoryReads, ...practiceHistoryReads()] as const;
 
 export function createApplicationReads(database: RepositoryDatabase, authority?: CommandAuthority) {
-    async function load(mode: 'bounded' | 'restore' | 'all', bootstrap?: { manifest: CertifiedImport; playableFrames: number }) {
+    async function load(mode: 'bounded' | 'restore' | 'all', bootstrap?: { playableFrames: number } & (
+        { manifest: CertifiedImport } | { privateStage: true; baseline: number })) {
         const checkAuthority = mode !== 'bounded' && authority;
         const plannedAt = checkAuthority && !bootstrap ? await checkAuthority.captureContinuity() : undefined;
         const [authorityRow, revisionRow, players, xHead, xMembers, xScores, xDarts, xLegs, cHead, cMembers, cUndo, cResults, format, sHead, sMembers, ...extra] =
@@ -145,8 +146,15 @@ export function createApplicationReads(database: RepositoryDatabase, authority?:
             activePractice: { ...standardView(revision, version, standard),
                 ...(standard?.session.status === 'completed' ? { review: standard.session } : standard ? { current: standard.session } : {}) } };
         if (bootstrap) {
-            if (authorityRow?.phase !== 'prepared' && authorityRow?.phase !== 'active') throw new Error('Missing bootstrap authority');
-            const floor = certifiedBaseline(bootstrap.manifest, authorityRow, revision);
+            let floor: number;
+            if ('privateStage' in bootstrap) {
+                if (authorityRow?.user_version !== 5 || authorityRow.has_archive !== 1 || authorityRow.manifest_count !== 0 ||
+                    authorityRow.phase !== null) throw new Error('Invalid private bootstrap authority');
+                floor = bootstrap.baseline;
+            } else {
+                if (authorityRow?.phase !== 'prepared' && authorityRow?.phase !== 'active') throw new Error('Missing bootstrap authority');
+                floor = certifiedBaseline(bootstrap.manifest, authorityRow, revision);
+            }
             const d = count(bootstrap.playableFrames, 'verified Classic frame count', 0, undoLimit);
             const [frames, receipt, lanes] = extra.slice(openHistoryReads.length);
             if (floor !== Math.max(1, d) || revision !== floor || receipt !== null || Array.isArray(lanes) || lanes?.covered_lanes !== 2
@@ -175,6 +183,9 @@ export function createApplicationReads(database: RepositoryDatabase, authority?:
         ...createHistoricalReads(database),
         async verifyHistoricalBootstrap(manifest: CertifiedImport, independentlyVerifiedClassicFrames: number) {
             return (await load('restore', { manifest, playableFrames: independentlyVerifiedClassicFrames })).bootstrap!;
+        },
+        async inspectPrivateHistoricalBootstrap(baseline: number, playableFrames: number) {
+            return (await load('restore', { privateStage: true, baseline, playableFrames })).bootstrap!;
         },
         async readOperational(): Promise<OperationalRead> { return (await load('bounded')).operational; },
         async restore(): Promise<ApplicationRestoration> { return (await load('restore')).restoration!; },

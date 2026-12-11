@@ -1,4 +1,5 @@
 import type { SqlRow } from '../databaseOwner';
+import type { PracticeAttempt } from '../../types/practice';
 import { bindableText, type RepositoryDatabase } from './commandProtocol';
 import { count, text } from './practiceSql';
 import { readRevision, revisionNumber } from './receiptEvidence';
@@ -32,14 +33,21 @@ export interface HistoricalMembership {
     activeOutsideHistory: { id: string; origin: SourceOccurrence }[];
 }
 
-/** A later versioned decoder must independently prove each supplied fact from its cited source occurrence. */
+export interface EvidenceCoverage { source: number; classified: number; excluded: number }
+
+/** Each supplied fact requires evidence at its cited source occurrence. */
 export type CompatibilityRecord =
     | { kind: 'x01-aggregate'; origin: SourceOccurrence; visits: readonly {
-        source: SourceOccurrence; total: number; observedDarts?: number; checkout?: 'legacy-reported' | 'verified-double-out';
-    }[] }
-    | { kind: 'classic-aggregate'; origin: SourceOccurrence; verifiedResultNodes: readonly SourceOccurrence[] }
+        source: SourceOccurrence; total?: number; attemptedTotal?: number; observedDarts?: number;
+        landings?: readonly { position: number; score: number; segment: number; multiplier: number }[];
+        checkout?: 'legacy-reported' | 'verified-double-out';
+        eligibility?: { creditedScore: boolean; dartCount: boolean; landings: boolean; legacyCheckout: boolean; doubleOut: boolean };
+    }[]; coverage?: EvidenceCoverage }
+    | { kind: 'classic-aggregate'; origin: SourceOccurrence; verifiedResultNodes: readonly SourceOccurrence[];
+        maximum?: number; reportedWinner?: string; sessionDarts?: number; sessionBestStreak?: number; coverage?: EvidenceCoverage }
     | { kind: 'standard-replay-prefix'; origin: SourceOccurrence; payloadVersion: 1 | 2; rulesRevision: 1;
-        verifiedAttemptNodes: readonly SourceOccurrence[]; firstExcluded?: SourceOccurrence }
+        verifiedAttemptNodes: readonly SourceOccurrence[]; firstExcluded?: SourceOccurrence;
+        attempts?: readonly PracticeAttempt[]; detailedLandings?: number; coverage?: EvidenceCoverage }
     | { kind: 'opaque'; origin: SourceOccurrence };
 
 export function historyBindingKey(id: string): Uint8Array {

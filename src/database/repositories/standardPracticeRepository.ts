@@ -78,12 +78,13 @@ export function createStandardPracticeRepository(authority: CommandAuthority): S
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown, candidate?: VerifiedProgress): Promise<Result> {
         const prior = candidate ?? memo;
         try {
+            const plannedAt = await authority.captureContinuity();
             const [row, authorityRow, receipts, format, head, members, attempts] = await database.transaction([
                 ...authority.reads(identity), ...workspaceReads(prior),
             ]);
             const revision = revisionNumber(row);
             const receipt = authority.observe(identity, revision, authorityRow, receipts, acknowledged);
-            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (receipt && receipt.status !== 'committed') return receipt;
             // A candidate is usable only after its matching receipt is verified.
             const version = payloadVersion(format);
@@ -108,7 +109,9 @@ export function createStandardPracticeRepository(authority: CommandAuthority): S
         const { identity, command } = preparePractice(input);
         const prior = recoverOnly || command.kind === 'undo' || command.kind === 'undo-winning' ? undefined : memo;
         let plan;
+        let plannedAt;
         try {
+            plannedAt = await authority.captureContinuity();
             const [row, authorityRow, receipts, format, head, members, attempts, order, ...extras] = await database.transaction([
                 ...authority.reads(identity), ...workspaceReads(prior), historyPosition('standard'),
                 ...(command.kind === 'start' ? [matchingPlayers(command.playerIds, true), {
@@ -117,7 +120,7 @@ export function createStandardPracticeRepository(authority: CommandAuthority): S
             ]);
             const revision = revisionNumber(row);
             const receipt = authority.observe(identity, revision, authorityRow, receipts, sealed);
-            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (receipt && receipt.status !== 'committed') return receipt;
             const version = payloadVersion(format);
             const state = decodeStandardWorkspace(revision, version, head, members, attempts, prior);
@@ -128,7 +131,7 @@ export function createStandardPracticeRepository(authority: CommandAuthority): S
             if (typeof plan === 'string') return { status: 'rejected', reason: plan };
         } catch (error) { return commandFailure(error); }
         if (recoverOnly) return { status: 'retryable', revision: identity.expectedRevision };
-        try { await authority.commit(identity, plan.writes); }
+        try { await authority.commit(identity, plan.writes, plannedAt); }
         catch (error) {
             const failure = commandFailure(error);
             if (failure.status === 'quarantined') return failure;

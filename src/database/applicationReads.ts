@@ -115,6 +115,7 @@ const allHistoryReads = [...x01HistoryReads(), ...classicHistoryReads, ...practi
 export function createApplicationReads(database: RepositoryDatabase, authority?: CommandAuthority) {
     async function load(mode: 'bounded' | 'restore' | 'all', bootstrap?: { manifest: CertifiedImport; playableFrames: number }) {
         const checkAuthority = mode !== 'bounded' && authority;
+        const plannedAt = checkAuthority && !bootstrap ? await checkAuthority.captureContinuity() : undefined;
         const [authorityRow, revisionRow, players, xHead, xMembers, xScores, xDarts, xLegs, cHead, cMembers, cUndo, cResults, format, sHead, sMembers, ...extra] =
             await database.transaction([
                 bootstrap ? importedAuthorityRead : checkAuthority ? checkAuthority.read : { kind: 'first', sql: 'SELECT NULL WHERE 0' },
@@ -159,7 +160,7 @@ export function createApplicationReads(database: RepositoryDatabase, authority?:
             }
             return { operational, restoration, bootstrap: { baseline: floor, floor, playableFrames: d } };
         }
-        if (checkAuthority) await checkAuthority.checkReady(revision);
+        if (checkAuthority) await checkAuthority.checkReady(revision, plannedAt);
         if (mode !== 'all') return { operational, restoration };
         const [matches, matchPlayers, legs, visits, darts, classicSessions, results, practiceSessions, practicePlayers, attempts] =
             extra.slice(openHistoryReads.length).map(rows);

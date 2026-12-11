@@ -112,5 +112,9 @@ export function canonicalReceipt(content: string, epoch: string | undefined): { 
         || !integer(0, Number.MAX_SAFE_INTEGER - 1)(expectedRevision) || !operations[repository][kind](mutation)) {
         throw new Error('Invalid canonical receipt mutation');
     }
+    const token = repository === 'standard-practice' && kind === 'start' ? mutation[3] : mutation[0];
+    if (token !== null && typeof token === 'object' && 'inputRevision' in token && token.inputRevision > expectedRevision) {
+        throw new Error('Invalid canonical receipt workspace revision');
+    }
     return { expectedRevision };
 }

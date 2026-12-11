@@ -20,10 +20,10 @@ export class TransactionOutcomeUnknownError extends Error {
 }
 
 /** Internal only. The owner serializes the entire boundary on its dedicated connection. */
-export async function runTransaction(db: TransactionConnection, task: () => Promise<void>): Promise<void> {
+export async function runTransaction(db: TransactionConnection, task: () => Promise<void>, mode: 'deferred' | 'immediate' = 'deferred'): Promise<void> {
     let phase: TransactionPhase = 'begin';
     try {
-        await db.execAsync('BEGIN');
+        await db.execAsync(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN');
         phase = 'statements';
         await task();
         phase = 'commit';

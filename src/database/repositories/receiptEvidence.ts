@@ -2,6 +2,22 @@ import type { SqlRow } from '../databaseOwner';
 import { canonicalReceipt } from './canonicalReceipt';
 import { AuthorityQuarantine, importedAuthorityRead, requireAuthority, type AuthorityContext } from './authorityState';
 
+export interface ReceiptContinuity {
+    readonly connection: object;
+    readonly dataVersion: number;
+    readonly schemaCookie: number;
+    readonly totalChanges: number;
+}
+
+export function sameReceiptContinuity(left: ReceiptContinuity, right: ReceiptContinuity) {
+    return left.connection === right.connection && left.dataVersion === right.dataVersion
+        && left.schemaCookie === right.schemaCookie && left.totalChanges === right.totalChanges;
+}
+
+export class ReceiptContinuityChangedError extends Error {
+    constructor() { super('SQLite writer continuity changed since receipt verification'); }
+}
+
 export const readRevision = { kind: 'first', sql: 'SELECT revision FROM game_revision WHERE id = 1' } as const;
 
 export function revisionNumber(row: SqlRow | null): number {

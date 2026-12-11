@@ -144,10 +144,11 @@ export function createX01Repository(authority: CommandAuthority): X01Repository 
     const { database } = authority;
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown): Promise<X01CommandResult> {
         try {
+            const plannedAt = await authority.captureContinuity();
             const [revisionRow, authorityRow, receipts, ...workspace] = await database.transaction([...authority.reads(identity), ...activeReads]);
             const revision = revisionNumber(revisionRow);
             const receipt = authority.observe(identity, revision, authorityRow, receipts, acknowledged);
-            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (receipt?.status === 'committed') {
                 return { ...receipt, snapshot: { revision, active: decodeActive(...workspace)?.view ?? null } };
             }
@@ -164,14 +165,16 @@ export function createX01Repository(authority: CommandAuthority): X01Repository 
         if ('status' in prepared) return prepared;
         const { identity, command } = prepared;
         let writes;
+        let plannedAt;
         try {
+            plannedAt = await authority.captureContinuity();
             const [revisionRow, authorityRow, receipts, head, members, scores, draft, archived, ...extra] = await database.transaction([
                 ...authority.reads(identity), ...activeReads,
                 ...planReads(command, authority.epoch !== undefined), ...(recoverOnly ? activeHistoryReads : []),
             ]);
             const revision = revisionNumber(revisionRow);
             const receipt = authority.observe(identity, revision, authorityRow, receipts, sealed);
-            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (receipt && receipt.status !== 'committed') return receipt;
             const active = decodeActive(head, members, scores, draft, archived);
             if (receipt) return { ...receipt, snapshot: { revision, active: active?.view ?? null } };
@@ -199,7 +202,7 @@ export function createX01Repository(authority: CommandAuthority): X01Repository 
         }
         if (recoverOnly) return { status: 'retryable', revision: identity.expectedRevision };
         try {
-            await authority.commit(identity, writes);
+            await authority.commit(identity, writes, plannedAt);
         } catch (error) {
             const failure = commandFailure(error);
             if (failure.status === 'quarantined') return failure;

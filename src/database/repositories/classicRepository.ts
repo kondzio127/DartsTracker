@@ -164,10 +164,11 @@ export function createClassicRepository(authority: CommandAuthority): ClassicRep
     const { database } = authority;
     async function reconcile(identity: PreparedIdentity, acknowledged: boolean, cause?: unknown): Promise<Result> {
         try {
+            const plannedAt = await authority.captureContinuity();
             const [row, authorityRow, receipts, head, members, undo, results] = await database.transaction([...authority.reads(identity), ...classicPlayReads]);
             const revision = revisionNumber(row);
             const status = authority.observe(identity, revision, authorityRow, receipts, acknowledged);
-            if (status?.status !== 'committed') await authority.checkReady(revision);
+            if (status?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (status && status.status !== 'committed') return status;
             const snapshot = decodeClassicWorkspace(revision, head, members, undo, results);
             if (status) return { ...status, snapshot };
@@ -177,7 +178,9 @@ export function createClassicRepository(authority: CommandAuthority): ClassicRep
     async function process(input: ClassicCommand, recoverOnly = false, sealed = false): Promise<Result> {
         const { identity, command } = prepareClassicCommand(input);
         let statements;
+        let plannedAt;
         try {
+            plannedAt = await authority.captureContinuity();
             const [row, authorityRow, receipts, head, members, undo, results, order, ...extra] = await database.transaction([
                 ...authority.reads(identity), ...classicPlayReads, historyPosition('classic'),
                 ...(command.kind === 'start' ? [matchingPlayers(command.playerIds)] : command.kind === 'dart'
@@ -185,7 +188,7 @@ export function createClassicRepository(authority: CommandAuthority): ClassicRep
             ]);
             const revision = revisionNumber(row);
             const receipt = authority.observe(identity, revision, authorityRow, receipts, sealed);
-            if (receipt?.status !== 'committed') await authority.checkReady(revision);
+            if (receipt?.status !== 'committed') await authority.checkReady(revision, plannedAt);
             if (receipt && receipt.status !== 'committed') return receipt;
             const snapshot = decodeClassicWorkspace(revision, head, members, undo, results);
             if (receipt) return { ...receipt, snapshot };
@@ -194,7 +197,7 @@ export function createClassicRepository(authority: CommandAuthority): ClassicRep
             if (typeof statements === 'string') return { status: 'rejected', reason: statements };
         } catch (error) { return commandFailure(error); }
         if (recoverOnly) return { status: 'retryable', revision: identity.expectedRevision };
-        try { await authority.commit(identity, statements); }
+        try { await authority.commit(identity, statements, plannedAt); }
         catch (error) {
             const failure = commandFailure(error);
             if (failure.status === 'quarantined') return failure;

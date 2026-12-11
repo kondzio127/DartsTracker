@@ -27,11 +27,12 @@ test('private staging, prepared and mismatched ownership refuse writes; lease gu
   f.db.exec("UPDATE historical_authority SET phase='active'");
   const wrong = createRepositoryPorts(f.owner, { ...f.context, manifest: { ...manifest, reconciliationId: 'f'.repeat(32) } });
   assert.equal((await wrong.recover(cmd)).reason, 'authority');
-  // The connection that plans the write sees a live lease. An independent owner
-  // changes the durable token immediately before the guarded batch begins.
-  const raced = createRepositoryPorts({ ...f.owner, async transaction(requests) {
-    if (requests[0].kind === 'run') f.db.exec("UPDATE synthetic_lease SET token='other-owner'");
-    return f.owner.transaction(requests);
+  // The planner sees a live lease. Change the durable token on a separate
+  // connection just before the guarded transaction begins.
+  const raced = createRepositoryPorts({ ...f.owner, async commitImportedCommand(stamp, requests) {
+    assert.equal(requests[0].kind, 'run');
+    f.db.exec("UPDATE synthetic_lease SET token='other-owner'");
+    return f.owner.commitImportedCommand(stamp, requests);
   } }, f.context);
   assert.equal((await raced.execute(cmd)).reason, 'authority');
   assert.equal(sqlRevision(f.db), 1);
@@ -196,25 +197,47 @@ test('receipt interval timings and healthy commits share the writer proof', asyn
   const f = await importFixture(t);
   const { db, owner, context } = f;
   let seeded = 0;
+  let pages = 0;
+  let peakRows = 0;
+  let peakUnits = 0;
+  const conn = f.file.connections[0];
+  const getAll = conn.getAllAsync;
+  conn.getAllAsync = async (sql,params) => {
+    const rows = await getAll(sql,params);
+    if (sql.includes('FROM command_receipts') && sql.includes('LIMIT')) {
+      pages++;
+      peakRows = Math.max(peakRows,rows.length);
+      peakUnits = Math.max(peakUnits,rows.reduce((sum,row) => sum + row.command_content.length,0));
+    }
+    return rows;
+  };
   const samples = [];
+  const receiptContent = n => n % 3 === 0 ? canonical(n) : JSON.stringify([2,manifest.authorityEpoch,'x01','record-dart',n,[
+    { matchId:'synthetic-match',legId:'synthetic-leg',playerId:'p',inputRevision:n },
+    { visitId:'visit-'+n,nextLegId:'leg-'+n,now },
+    { kind:'dart',source:'dartboard',landing:{ kind:'number',segment:20,multiplier:3 },intendedTarget:{ kind:'unknown' } },
+  ]]);
   for (const count of [0,1000,10000,50000]) {
     db.exec('BEGIN');
     const ids = db.prepare('INSERT INTO command_receipts VALUES (?,?,?)');
     for (let n = seeded + 1; n <= count; n++) {
-      const content = n % 3 === 0 ? canonical(n) : JSON.stringify([2,manifest.authorityEpoch,'x01','record-dart',n,[
-        { matchId:'synthetic-match',legId:'synthetic-leg',playerId:'p',inputRevision:n },
-        { visitId:'visit-'+n,nextLegId:'leg-'+n,now },
-        { kind:'dart',source:'dartboard',landing:{ kind:'number',segment:20,multiplier:3 },intendedTarget:{ kind:'unknown' } },
-      ]]);
+      const content = receiptContent(n);
       ids.run('performance-'+n,content,n+1);
     }
     db.prepare('UPDATE game_revision SET revision=?').run(count + 1);
     db.exec('COMMIT');
     seeded = count;
+    pages = peakRows = peakUnits = 0;
     const started = performance.now();
     assert.deepEqual(await owner.verifyImportedReceipts(context),{ revision: count + 1, floor: 1 });
-    samples.push({ receipts: count, ms: +(performance.now() - started).toFixed(2) });
+    const ms = +(performance.now() - started).toFixed(2);
+    assert.equal(pages,Math.floor(count / 512) + 1);
+    assert.ok(peakRows <= 512);
+    samples.push({ receipts: count, ms, pages, peakRows, peakUnits });
   }
+  db.exec("UPDATE command_receipts SET command_content='{}' WHERE committed_revision=49153");
+  await assert.rejects(owner.verifyImportedReceipts(context), /receipt/);
+  db.prepare('UPDATE command_receipts SET command_content=? WHERE committed_revision=49153').run(receiptContent(49152));
   let scans = 0;
   const measured = createRepositoryPorts({ ...owner, verifyImportedReceipts(scope) {
     scans++;

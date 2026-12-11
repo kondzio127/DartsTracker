@@ -101,6 +101,11 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
         block();
         return { status: 'uncertain', cause };
     }
+    function quarantinePending(message: string): CoordinatorResult {
+        block();
+        requireRestoration();
+        return { status: 'quarantined', reason: 'pending', cause: new Error(message) };
+    }
     function admit(revision: number) {
         if (!validRevision(revision) || revision < publication.revision) return false;
         if (!disposed && revision > publication.revision) {
@@ -189,7 +194,7 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             const snapshot = result.snapshot;
             const readySnapshot = snapshot && snapshot.revision >= result.committedRevision && admit(snapshot.revision);
             // Advance the watermark before awaiting a potentially slow journal write.
-            if (!readySnapshot && !hasCurrentRestoration()) {
+            if (!readySnapshot && (ports.authorityEpoch !== undefined || !hasCurrentRestoration())) {
                 requireRestoration();
             }
             const sealed = slotBytes({ command: bytes, committedRevision: result.committedRevision });
@@ -232,8 +237,13 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                 return { status: 'idle' };
             }
             const record = readSlot(stored);
-            if (slot !== null && !safeIfAbsent && readSlot(slot).command !== record.command) {
-                return uncertain(new Error('Unresolved pending command was replaced'));
+            if (slot !== null && (ports.authorityEpoch !== undefined || !safeIfAbsent)) {
+                const last = readSlot(slot);
+                if (ports.authorityEpoch !== undefined && (last.command !== record.command
+                    || (last.committedRevision !== null && record.committedRevision === null))) {
+                    return quarantinePending('Pending slot was replaced or its seal was lost');
+                }
+                if (last.command !== record.command) return uncertain(new Error('Unresolved pending command was replaced'));
             }
             slot = stored;
             safeIfAbsent = false;
@@ -243,15 +253,20 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             if (rejection) return uncertain(new Error('Stored command is unsupported: ' + rejection));
             const observation = await ports.recover(input, record.committedRevision !== null);
             if (observation.status === 'quarantined') return settle(input, record.command, stored, observation);
+            if (ports.authorityEpoch !== undefined) {
+                if (!journal.readAcknowledgement) return quarantinePending('Imported acknowledgement evidence is unavailable');
+                const saved = await journal.readAcknowledgement(input.command.commandId);
+                if (record.committedRevision === null ? saved !== null : !saved
+                    || saved.commandId !== input.command.commandId || saved.domain !== input.domain
+                    || saved.authorityEpoch !== input.command.authorityEpoch || saved.committedRevision !== record.committedRevision) {
+                    return quarantinePending('Pending slot and durable acknowledgement disagree');
+                }
+            }
             if (record.committedRevision !== null) {
                 if (observation.status !== 'committed' || observation.committedRevision !== record.committedRevision) {
                     return uncertain(new Error('Sealed pending command has no matching gameplay receipt'));
                 }
                 const acknowledgement = acknowledgementFor(input, record.committedRevision);
-                if (ports.authorityEpoch !== undefined && !await journal.hasAcknowledgement?.(acknowledgement)) {
-                    const cause = new Error('Sealed pending command has no matching durable acknowledgement');
-                    return settle(input, record.command, stored, { status: 'quarantined', reason: 'pending', cause });
-                }
                 admit(record.committedRevision);
                 requireRestoration();
                 await readProjection(true, true).catch(() => undefined);
@@ -350,8 +365,15 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                     }
                     slot = recorded;
                     safeIfAbsent = false;
+                    if (ports.authorityEpoch !== undefined) {
+                        if (!journal.readAcknowledgement) return quarantinePending('Imported acknowledgement evidence is unavailable');
+                        if (await journal.readAcknowledgement(input.command.commandId)) {
+                            return quarantinePending('Unsealed pending command already has a durable acknowledgement');
+                        }
+                    }
                     // Invalidation can happen while the slot is being recorded.
                     if (disposed || !inputIsCurrent(input, lease)) {
+                        if (ports.authorityEpoch !== undefined) return observePending(false);
                         await cleanup(recorded);
                         return disposed ? { status: 'blocked' } : { status: 'rejected', reason: 'stale-ui-input' };
                     }

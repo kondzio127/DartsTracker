@@ -39,10 +39,9 @@ function journalFixture(t) {
     const put = db.prepare('UPDATE slot SET body=? WHERE id=1 AND body IS ?');
     const acknowledgement = id => db.prepare('SELECT domain,revision,epoch FROM acknowledgements WHERE id=?').get(id);
     return {
-      async hasAcknowledgement(receipt) {
-        const saved = acknowledgement(receipt.commandId);
-        return Boolean(saved && saved.domain === receipt.domain && saved.revision === receipt.committedRevision
-          && saved.epoch === (receipt.authorityEpoch ?? null));
+      async readAcknowledgement(commandId) {
+        const saved = acknowledgement(commandId);
+        return saved ? { commandId, domain: saved.domain, committedRevision: saved.revision, authorityEpoch: saved.epoch ?? undefined } : null;
       },
       async read() { return db.prepare('SELECT body FROM slot WHERE id=1').get().body; },
       async compareAndSet(expected, value) { return put.run(value, expected).changes === 1; },

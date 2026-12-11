@@ -29,6 +29,7 @@ export class AuthorityQuarantine extends Error {
 }
 
 export const importedAuthorityRead = { kind: 'first', sql: `SELECT
+    (SELECT user_version FROM pragma_user_version) AS user_version,
     (SELECT phase FROM historical_authority) AS phase,
     (SELECT count(*) FROM historical_import_manifest) AS manifest_count,
     EXISTS (SELECT 1 FROM historical_archive) AS has_archive,
@@ -39,7 +40,7 @@ export const importedAuthorityRead = { kind: 'first', sql: `SELECT
 
 const noHistoricalTables = "NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name IN ('historical_authority','historical_import_manifest','historical_archive'))";
 const isolatedPreImport = 'EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version = ?) AND ' + noHistoricalTables;
-const isolatedSchema005 = "NOT EXISTS (SELECT 1 FROM historical_authority) AND NOT EXISTS (SELECT 1 FROM historical_import_manifest) AND NOT EXISTS (SELECT 1 FROM historical_archive)";
+const isolatedSchema005 = "EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version=5) AND NOT EXISTS (SELECT 1 FROM historical_authority) AND NOT EXISTS (SELECT 1 FROM historical_import_manifest) AND NOT EXISTS (SELECT 1 FROM historical_archive)";
 
 export function readAuthority(context: AuthorityContext): FirstRequest {
     if (context.kind === 'isolated-legacy' && context.schemaVersion < 5) {
@@ -50,7 +51,7 @@ export function readAuthority(context: AuthorityContext): FirstRequest {
 
 export function certifiedBaseline(manifest: CertifiedImport, row: SqlRow | null, revision: number): number {
     const baseline = row?.baseline_revision;
-    if (row?.archive_id === manifest.archiveId && row.authority_epoch === manifest.authorityEpoch
+    if (row?.user_version === 5 && row.archive_id === manifest.archiveId && row.authority_epoch === manifest.authorityEpoch
         && isAuthorityEpoch(manifest.authorityEpoch) && row.reconciliation_id === manifest.reconciliationId
         && row.manifest_digest === manifest.manifestDigest && typeof baseline === 'number' && Number.isSafeInteger(baseline)
         && baseline >= 1 && baseline < Number.MAX_SAFE_INTEGER && baseline <= revision) return baseline;
@@ -60,7 +61,7 @@ export function certifiedBaseline(manifest: CertifiedImport, row: SqlRow | null,
 export function requireAuthority(context: AuthorityContext, row: SqlRow | null, revision: number): { floor: number; epoch?: string } {
     if (context.kind === 'isolated-legacy') {
         const allowed = context.schemaVersion < 5 ? row?.legacy === 1
-            : row?.phase === null && row.manifest_count === 0 && row.has_archive === 0;
+            : row?.user_version === 5 && row.phase === null && row.manifest_count === 0 && row.has_archive === 0;
         if (allowed) return { floor: 0 };
     }
     if (context.kind === 'imported' && row?.phase === 'active' && context.lease.isCurrent()) {
@@ -82,5 +83,5 @@ export function authorityWritePredicate(context: AuthorityContext) {
         WHERE a.singleton=1 AND a.phase='active' AND m.archive_id=? AND m.authority_epoch=?
             AND m.reconciliation_id=? AND lower(hex(m.manifest_digest))=?
             AND m.baseline_revision BETWEEN 1 AND game_revision.revision
-    )`, params: [archiveId, authorityEpoch, reconciliationId, manifestDigest] };
+    ) AND EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version=5)`, params: [archiveId, authorityEpoch, reconciliationId, manifestDigest] };
 }

@@ -24,8 +24,8 @@ export interface PendingCommandStorage {
     /** Read the single slot; null means it is verifiably empty. */
     read(): Promise<string | null>;
     compareAndSet(expected: string | null, next: string | null): Promise<boolean>;
-    /** Required for sealed imported work. Check the paired durable acknowledgement. */
-    hasAcknowledgement?(receipt: Acknowledgement): Promise<boolean>;
+    /** Required for imported work. Return the paired durable acknowledgement for the ID, if any. */
+    readAcknowledgement?(commandId: string): Promise<Acknowledgement | null>;
     /**
      * Seal the expected slot and record the acknowledgement atomically. The
      * identity is globally unique. Matching repeats return first=false.

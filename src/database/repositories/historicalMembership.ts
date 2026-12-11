@@ -91,7 +91,7 @@ export function createHistoricalReads(database: RepositoryDatabase) {
             const { target, kind, live } = roots[domain];
             const [revision, rows, sources] = await database.transaction([
                 readRevision, { kind: 'all', sql: live },
-                { kind: 'all', sql: 'SELECT n.*, i.disposition, b.target_key, p.value_kind AS parent_kind ' + sourceRoots
+                { kind: 'all', sql: 'SELECT n.*, i.kind, i.disposition, b.target_key, p.value_kind AS parent_kind ' + sourceRoots
                     + ' ORDER BY n.node_id', params: [target, kind] },
             ]);
             const origins = new Map<string, { origin: SourceOccurrence; position?: number }>();
@@ -99,7 +99,7 @@ export function createHistoricalReads(database: RepositoryDatabase) {
             for (const row of sources) {
                 if (row.disposition === 'duplicate') continue;
                 const origin = occurrence(row);
-                const position = row.parent_kind === 'array' && row.key_start === null && row.name_occurrence === null
+                const position = row.kind === kind && row.parent_kind === 'array' && row.key_start === null && row.name_occurrence === null
                     ? origin.siblingIndex + 1 : undefined;
                 if (row.disposition === 'normalized' && row.target_key !== null) {
                     origins.set(boundId(row.target_key), { origin, position });
@@ -121,6 +121,9 @@ export function createHistoricalReads(database: RepositoryDatabase) {
                 (position === undefined ? unpositioned : positioned).push(member);
             }
             positioned.sort((left, right) => left.position! - right.position!);
+            if (positioned.some((member, index) => index > 0 && member.position === positioned[index - 1].position)) {
+                throw new Error('Conflicting historical membership positions');
+            }
             return { revision: revisionNumber(revision), members: [...positioned, ...unpositioned], activeOutsideHistory };
         },
         async readCompatibilityEvidence(archiveId: string, nodeId: number) {

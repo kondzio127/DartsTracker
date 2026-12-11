@@ -1,3 +1,4 @@
+import type { ReceiptContinuity } from './receiptEvidence';
 import type { Player } from '../../types/domain';
 import type { GuardedRunRequest, SqlRow } from '../databaseOwner';
 import {
@@ -123,13 +124,14 @@ export function preparePlayerCommand(command: PlayerCommand) {
 
 export function createPlayerRepository(authority: CommandAuthority): PlayerRepository {
     const { database } = authority;
-    async function reconcile(command: ReturnType<typeof preparePlayerCommand>, acknowledged = false, cause?: unknown): Promise<PlayerCommandResult> {
+    async function reconcile(command: ReturnType<typeof preparePlayerCommand>, acknowledged = false, cause?: unknown, plannedAt?: ReceiptContinuity): Promise<PlayerCommandResult> {
         try {
+            const continuity = plannedAt ?? await authority.captureContinuity();
             const [revisionRow, authorityRow, receipts, players] = await database.transaction([...authority.reads(command), readPlayers]);
             const snapshot = readSnapshot(revisionRow, players);
             const receipt = authority.observe(command, snapshot.revision, authorityRow, receipts, acknowledged);
             if (receipt?.status === 'committed') return { ...receipt, snapshot };
-            await authority.checkReady(snapshot.revision);
+            await authority.checkReady(snapshot.revision, continuity);
             if (receipt) return receipt;
 
             const playerExists = snapshot.players.some(player => player.id === command.playerId);
@@ -159,12 +161,13 @@ export function createPlayerRepository(authority: CommandAuthority): PlayerRepos
         },
         async execute(command) {
             const prepared = preparePlayerCommand(command);
-            if (authority.epoch !== undefined) {
-                const observed = await reconcile(prepared);
-                if (observed.status !== 'retryable') return observed;
-            }
             try {
-                await authority.commit(prepared, [prepared.statement]);
+                const plannedAt = await authority.captureContinuity();
+                if (authority.epoch !== undefined) {
+                    const observed = await reconcile(prepared, false, undefined, plannedAt);
+                    if (observed.status !== 'retryable') return observed;
+                }
+                await authority.commit(prepared, [prepared.statement], plannedAt);
             } catch (error) {
                 const failure = commandFailure(error);
                 if (failure.status === 'quarantined') return failure;

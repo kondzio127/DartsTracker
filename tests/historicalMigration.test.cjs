@@ -79,6 +79,10 @@ test('schema-4 semantic backfill faults transactionally roll back SQL and user_v
     "UPDATE classic_results SET best_streak=0",
     "UPDATE classic_undo SET previous_state='{}'",
     "DELETE FROM command_receipts WHERE command_id='old'",
+    "UPDATE command_receipts SET command_content='{}' WHERE command_id='old'",
+    "UPDATE command_receipts SET command_content='[1,\"player\",\"set-hidden\",2,[\"p\",true]]' WHERE command_id='old'",
+    "UPDATE command_receipts SET command_content=replace(command_content,'\"workspaceId\":\"c\"','\"workspaceId\":\"other\"')",
+    "UPDATE classic_sessions SET winner_player_id=NULL WHERE id='old-win'",
     "UPDATE command_receipts SET command_content=replace(command_content,'old-win','substituted')",
   ]) {
     const { file, db } = await openHistorical(t, 4);
@@ -86,7 +90,7 @@ test('schema-4 semantic backfill faults transactionally roll back SQL and user_v
     db.exec(bad);
     await file.connections[0].closeAsync();
     const upgrade = createDatabaseOwner(async () => file.open());
-    await assert.rejects(upgrade.initialize(), /Classic/);
+    await assert.rejects(upgrade.initialize(), /Classic|canonical/);
     assert.equal(file.connections[2].closed, true);
     assert.equal(row(db, 'PRAGMA user_version').user_version, 4);
     assert.equal(row(db, 'SELECT count(*) AS n FROM classic_sessions').n, 2);
@@ -100,6 +104,8 @@ test('005 authority triggers and certified origin resist invalid INSERT, REPLACE
     node.run(archive);
     db.prepare("INSERT INTO historical_item VALUES (?,0,'classic-session','normalized',NULL)").run(archive);
     db.prepare("INSERT INTO historical_binding VALUES (?,0,'classic_sessions',?,0)").run(archive, historyBindingKey('reserved'));
+    const broken = db.prepare("INSERT INTO historical_field_decision VALUES (?,0,1,0,99,'exact','value',1,NULL)");
+    assert.throws(() => broken.run(manifest.archiveId), /FOREIGN KEY/);
   } });
   const { db } = f;
   for (const sql of [
@@ -118,9 +124,8 @@ test('005 authority triggers and certified origin resist invalid INSERT, REPLACE
   db.exec("UPDATE historical_authority SET phase='active'");
   assert.throws(() => db.exec("UPDATE historical_authority SET phase='prepared'"), /transition/);
   assert.throws(() => db.exec('DELETE FROM historical_authority'), /cannot be deleted/);
-  assert.throws(() => db.exec('DELETE FROM historical_archive'), /FOREIGN KEY/);
-  const broken = db.prepare("INSERT INTO historical_field_decision VALUES (?,0,1,0,99,'exact','value',1,NULL)");
-  assert.throws(() => broken.run(manifest.archiveId), /FOREIGN KEY/);
+  assert.throws(() => db.exec('DELETE FROM historical_archive'), /immutable/);
+
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 

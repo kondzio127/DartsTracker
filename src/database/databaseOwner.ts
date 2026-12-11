@@ -1,6 +1,6 @@
 import { migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
 import type { AuthorityContext } from './repositories/authorityState';
-import { scanImportedReceipts } from './repositories/receiptEvidence';
+import { ReceiptContinuityChangedError, sameReceiptContinuity, scanImportedReceipts, type ReceiptContinuity } from './repositories/receiptEvidence';
 import { AffectedRowCountError, runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
 export { AffectedRowCountError } from './transactionBoundary';
 
@@ -77,6 +77,7 @@ export const BUSY_TIMEOUT_MS = 3000;
 /** One owner per file. No connection or transaction-control methods escape this closure. */
 export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, definitions: readonly Migration[] = migrations) {
     let initialization: Promise<DatabaseConnection> | undefined;
+    let connectionIdentity = {};
     let connectionToClose: DatabaseConnection | undefined;
     let queue: Promise<unknown> = Promise.resolve();
 
@@ -92,6 +93,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                 // Never execute against a connection whose transaction state is unknown.
                 await closeQuarantinedConnection();
                 const db = await open();
+                connectionIdentity = {};
                 try {
                     // Inspect first: do not configure or migrate an unsupported newer database.
                     const latest = supportedVersion(definitions);
@@ -179,6 +181,45 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         });
     }
 
+    async function continuity(db: DatabaseConnection): Promise<ReceiptContinuity> {
+        const row = await db.getFirstAsync<{ data_version: number; schema_version: number; total_changes: number }>(
+            `SELECT data_version, schema_version, total_changes() AS total_changes
+            FROM pragma_data_version CROSS JOIN pragma_schema_version`);
+        if (!row || !Number.isSafeInteger(row.data_version) || !Number.isSafeInteger(row.schema_version) || !Number.isSafeInteger(row.total_changes)) {
+            throw new Error('Unreadable SQLite writer continuity');
+        }
+        return Object.freeze({ connection: connectionIdentity, dataVersion: row.data_version,
+            schemaCookie: row.schema_version, totalChanges: row.total_changes });
+    }
+
+    /** These fixed operations share the owner queue and expose no connection or callbacks. */
+    function receiptContinuity() {
+        return enqueue(async () => continuity(await connection()));
+    }
+
+    function commitImportedCommand(expected: ReceiptContinuity, requests: readonly GuardedRunRequest[]) {
+        const [lease, ...statements] = Array.from(requests, request => snapshotRequest(request, true));
+        if (lease?.expectedChanges !== 1) throw new TypeError('An imported command requires a one-row lease guard');
+        return enqueue(async () => {
+            const db = await connection();
+            let committed: ReceiptContinuity | undefined;
+            try {
+                // A concurrent writer can no longer modify the database between the continuity check and the commit.
+                await runTransaction(db, async () => {
+                    const current = await continuity(db);
+                    await execute(db, lease, 0);
+                    if (!sameReceiptContinuity(expected, current)) throw new ReceiptContinuityChangedError();
+                    for (const [index, statement] of statements.entries()) await execute(db, statement, index + 1);
+                    committed = await continuity(db);
+                }, 'immediate');
+            } catch (error) {
+                await handleTransactionError(db, error);
+            }
+            if (!committed) throw new Error('SQLite command returned no continuity evidence');
+            return committed;
+        });
+    }
+
     function verifyImportedReceipts(context: Extract<AuthorityContext, { kind: 'imported' }>) {
         return enqueue(async () => {
             const db = await connection();
@@ -195,6 +236,8 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
 
     return {
         verifyImportedReceipts,
+        receiptContinuity,
+        commitImportedCommand,
         initialize: (): Promise<void> => enqueue(async () => { await connection(); }),
         query,
         transaction,

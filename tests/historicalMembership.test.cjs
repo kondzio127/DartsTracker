@@ -97,6 +97,18 @@ test('source order, compatibility evidence and normalized membership survive rem
   assert.equal(refinish.id,'review');
   assert.equal(refinish.position,120002);
   assert.deepEqual(refinish.origin,before.origin);
+
+  await applied(ports,command('x01','start-match',8,{
+    matchId:'newest',legId:'first-leg',now:'2025-01-01',config:{ startScore:40,playerIds:['p'] },
+  }));
+  const mixed = await reads.readHistoricalMembership('x01');
+  assert.deepEqual(mixed.members.map(row => [row.id,row.position]),[[undefined,2],['third',3],['newer',undefined],['newest',undefined]]);
+  const projection = await ports.restore();
+  await applied(ports,command('standard-practice','done',9,{ context:projection.practice.workspace.token }));
+  db.exec("DELETE FROM practice_sessions WHERE id='review'"); // Simulate a future history deletion.
+  assert.deepEqual((await reads.readHistoricalMembership('standard-practice')).members,[]);
+  assert.deepEqual(await ports.execute(command('standard-practice','start',10,{ sessionId:'review',playerIds:['p'],now })),
+    { status:'rejected',reason:'duplicate-session-id' });
   assert.equal(db.prepare("SELECT count(*) AS n FROM historical_binding WHERE target_key=?").get(historyBindingKey('first')).n,1);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });

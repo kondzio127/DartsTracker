@@ -3,12 +3,12 @@ import type { createDatabaseOwner, GuardedRunRequest, SqlRow } from '../database
 import { AffectedRowCountError } from '../transactionBoundary';
 import { AuthorityQuarantine, authorityWritePredicate, readAuthority, requireAuthority, type AuthorityContext } from './authorityState';
 import { canonicalReceipt } from './canonicalReceipt';
-import { readRevision, revisionNumber, validateReceipt } from './receiptEvidence';
+import { readRevision, revisionNumber, validateReceipt, sameReceiptContinuity, ReceiptContinuityChangedError, type ReceiptContinuity } from './receiptEvidence';
 export { readRevision, revisionNumber };
 export type { AuthorityContext };
 
 export type RepositoryDatabase = Pick<ReturnType<typeof createDatabaseOwner>, 'query' | 'transaction'>
-    & Partial<Pick<ReturnType<typeof createDatabaseOwner>, 'verifyImportedReceipts'>>;
+    & Partial<Pick<ReturnType<typeof createDatabaseOwner>, 'verifyImportedReceipts' | 'receiptContinuity' | 'commitImportedCommand'>>;
 
 export interface CommandIdentity {
     readonly commandId: string;
@@ -99,31 +99,43 @@ export function commandFailure(cause: unknown): CommandFailure {
         : { status: 'uncertain', cause };
 }
 
-export function createCommandAuthority(database: RepositoryDatabase, context: AuthorityContext) {
-    let verifiedRevision: number | undefined;
-    let verifying: Promise<void> | undefined;
+export function createCommandAuthority(database: RepositoryDatabase, scope: AuthorityContext) {
+    const context = scope.kind === 'imported' ? { ...scope, manifest: { ...scope.manifest } } : scope;
+    let verified: { revision: number; continuity: ReceiptContinuity } | undefined;
     let generation = 0;
-    function invalidate() { verifiedRevision = undefined; generation++; }
+    function invalidate() { verified = undefined; generation++; }
 
-    async function verifyInterval() {
-        if (context.kind !== 'imported') return;
-        if (!database.verifyImportedReceipts) throw new AuthorityQuarantine('authority');
-        const ticket = generation;
-        verifying ??= database.verifyImportedReceipts(context).then(({ revision }) => {
-            if (ticket === generation) verifiedRevision = revision;
-        }).finally(() => { verifying = undefined; });
-        await verifying;
+    async function captureContinuity() {
+        if (context.kind !== 'imported') return undefined;
+        if (!context.lease.isCurrent() || !database.receiptContinuity) {
+            invalidate();
+            throw new AuthorityQuarantine('authority');
+        }
+        return database.receiptContinuity();
     }
 
-    async function checkReady(revision: number) {
-        if (context.kind === 'imported' && verifiedRevision !== revision) {
-            await verifyInterval();
-            if (verifiedRevision !== revision) throw new AuthorityQuarantine('authority');
+    async function checkReady(revision: number, plannedAt?: ReceiptContinuity) {
+        if (context.kind !== 'imported') return;
+        const current = await captureContinuity();
+        if (!current || !plannedAt || !sameReceiptContinuity(current, plannedAt)) {
+            invalidate();
+            throw new AuthorityQuarantine('authority', new ReceiptContinuityChangedError());
         }
+        if (verified?.revision === revision && sameReceiptContinuity(verified.continuity, current)) return;
+        invalidate();
+        const ticket = generation;
+        if (!database.verifyImportedReceipts) throw new AuthorityQuarantine('authority');
+        const result = await database.verifyImportedReceipts(context);
+        const after = await captureContinuity();
+        if (ticket !== generation || result.revision !== revision || !after || !sameReceiptContinuity(current, after)) {
+            throw new AuthorityQuarantine('authority', new ReceiptContinuityChangedError());
+        }
+        verified = { revision, continuity: after };
     }
 
     function inspect(revision: number, row: SqlRow | null) {
-        return requireAuthority(context, row, revision);
+        try { return requireAuthority(context, row, revision); }
+        catch (error) { invalidate(); throw error; }
     }
 
     function observe(command: PreparedIdentity, revision: number, row: SqlRow | null, receipts: SqlRow[], sealed: boolean) {
@@ -137,10 +149,13 @@ export function createCommandAuthority(database: RepositoryDatabase, context: Au
                 params: [command.commandId, command.expectedRevision + 1] }] as const;
     }
 
-    async function commit(command: PreparedIdentity, writes: GuardedRunRequest[]) {
+    async function commit(command: PreparedIdentity, writes: GuardedRunRequest[], plannedAt?: ReceiptContinuity) {
         if (context.kind === 'imported') {
             if (command.authorityEpoch !== context.manifest.authorityEpoch) throw new AuthorityQuarantine('epoch');
-            await checkReady(command.expectedRevision);
+            if (!plannedAt || !database.commitImportedCommand) throw new AuthorityQuarantine('authority');
+            if (verified?.revision !== command.expectedRevision || !sameReceiptContinuity(verified.continuity, plannedAt)) {
+                throw new ReceiptContinuityChangedError();
+            }
         }
         const predicate = authorityWritePredicate(context);
         if (context.kind === 'isolated-legacy' && command.authorityEpoch !== undefined) {
@@ -150,19 +165,22 @@ export function createCommandAuthority(database: RepositoryDatabase, context: Au
         const guard = context.kind === 'imported' ? [context.lease.writeGuard()] : [];
         if (guard.length && guard[0].expectedChanges !== 1) throw new AuthorityQuarantine('authority');
         const ticket = generation;
+        const requests: GuardedRunRequest[] = [
+            ...guard,
+            { kind: 'run', expectedChanges: 1,
+                sql: 'UPDATE game_revision SET revision = revision + 1 WHERE id = 1 AND revision = ? AND ' + predicate.sql,
+                params: [command.expectedRevision, ...predicate.params] },
+            { kind: 'run', expectedChanges: 1,
+                sql: 'INSERT INTO command_receipts (command_id, command_content, committed_revision) VALUES (?, ?, ?) ON CONFLICT(command_id) DO NOTHING',
+                params: [command.commandId, command.content, command.expectedRevision + 1] },
+            ...writes,
+        ];
         try {
-            await database.transaction([
-                ...guard,
-                { kind: 'run', expectedChanges: 1,
-                    sql: 'UPDATE game_revision SET revision = revision + 1 WHERE id = 1 AND revision = ? AND ' + predicate.sql,
-                    params: [command.expectedRevision, ...predicate.params] },
-                { kind: 'run', expectedChanges: 1,
-                    sql: 'INSERT INTO command_receipts (command_id, command_content, committed_revision) VALUES (?, ?, ?) ON CONFLICT(command_id) DO NOTHING',
-                    params: [command.commandId, command.content, command.expectedRevision + 1] },
-                ...writes,
-            ]);
-            if (context.kind === 'imported' && ticket === generation && verifiedRevision === command.expectedRevision) {
-                verifiedRevision = command.expectedRevision + 1;
+            if (plannedAt && database.commitImportedCommand) {
+                const continuity = await database.commitImportedCommand(plannedAt, requests);
+                if (ticket === generation) verified = { revision: command.expectedRevision + 1, continuity };
+            } else {
+                await database.transaction(requests);
             }
         } catch (error) {
             invalidate();
@@ -179,7 +197,7 @@ export function createCommandAuthority(database: RepositoryDatabase, context: Au
     }
 
     return {
-        database, reads, observe, probe, checkReady, commit, invalidate, inspect,
+        database, reads, observe, probe, captureContinuity, checkReady, commit, invalidate, inspect,
         read: readAuthority(context),
         epoch: context.kind === 'imported' ? context.manifest.authorityEpoch : undefined,
     };

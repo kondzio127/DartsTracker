@@ -1,11 +1,31 @@
+// These rows are static evidence for the certificate even after gameplay has advanced.
+const certifiedEvidenceGuards = [
+    'historical_archive', 'historical_archive_chunk', 'historical_source_node',
+    'historical_item', 'historical_binding', 'historical_field_decision',
+].flatMap(table => {
+    const guard = (reference: 'OLD' | 'NEW') => `EXISTS (
+        SELECT 1 FROM historical_import_manifest m
+        WHERE m.archive_id = ${reference}.archive_id${table === 'historical_archive' ? `
+            OR m.archive_id = (SELECT archive_id FROM historical_archive WHERE source_fence_epoch = ${reference}.source_fence_epoch)` : ''}
+    )`;
+    return (['INSERT', 'UPDATE', 'DELETE'] as const).map(event => {
+        const condition = event === 'INSERT' ? guard('NEW') : event === 'DELETE' ? guard('OLD') : guard('OLD') + ' OR ' + guard('NEW');
+        return `CREATE TRIGGER ${table}_certified_no_${event.toLowerCase()} BEFORE ${event} ON ${table}
+WHEN ${condition}
+BEGIN
+    SELECT RAISE(ABORT, 'Certified historical evidence is immutable');
+END;`;
+    });
+}).join('\n');
+
 /** Immutable migration. Historical evidence is certified outside SQL. */
 export const historicalImportSchema = `
 CREATE TABLE historical_archive (
     archive_id TEXT PRIMARY KEY NOT NULL
-        CHECK (length(archive_id) = 32 AND instr(archive_id, char(0)) = 0 AND archive_id NOT GLOB '*[^0-9a-f]*'),
+        CHECK (typeof(archive_id) = 'text' AND length(archive_id) = 32 AND instr(archive_id, char(0)) = 0 AND archive_id NOT GLOB '*[^0-9a-f]*'),
     source_key TEXT NOT NULL CHECK (source_key = 'darts-tracker-store-v1'),
     source_fence_epoch TEXT NOT NULL UNIQUE
-        CHECK (length(source_fence_epoch) = 32 AND instr(source_fence_epoch, char(0)) = 0
+        CHECK (typeof(source_fence_epoch) = 'text' AND length(source_fence_epoch) = 32 AND instr(source_fence_epoch, char(0)) = 0
             AND source_fence_epoch NOT GLOB '*[^0-9a-f]*'),
     codec_version INTEGER NOT NULL CHECK (codec_version = 1),
     present INTEGER NOT NULL CHECK (typeof(present) = 'integer' AND present IN (0, 1)),
@@ -122,7 +142,7 @@ CREATE UNIQUE INDEX classic_workspace_winning_context ON classic_workspace(id, i
 
 CREATE TABLE classic_winning_undo (
     workspace_id TEXT PRIMARY KEY NOT NULL,
-    undo_revision INTEGER NOT NULL,
+    undo_revision INTEGER NOT NULL CHECK (typeof(undo_revision) = 'integer' AND undo_revision BETWEEN 1 AND 9007199254740991),
     session_id TEXT NOT NULL UNIQUE,
     FOREIGN KEY (workspace_id, undo_revision) REFERENCES classic_undo(workspace_id, input_revision) ON DELETE CASCADE,
     FOREIGN KEY (session_id, workspace_id) REFERENCES classic_sessions(id, workspace_id) ON DELETE RESTRICT,
@@ -134,7 +154,7 @@ CREATE TABLE classic_winning_undo (
 CREATE TABLE historical_import_manifest (
     archive_id TEXT PRIMARY KEY NOT NULL REFERENCES historical_archive(archive_id) ON DELETE RESTRICT,
     authority_epoch TEXT NOT NULL UNIQUE
-        CHECK (length(authority_epoch) = 32 AND instr(authority_epoch, char(0)) = 0
+        CHECK (typeof(authority_epoch) = 'text' AND length(authority_epoch) = 32 AND instr(authority_epoch, char(0)) = 0
             AND authority_epoch NOT GLOB '*[^0-9a-f]*'),
     mapping_version INTEGER NOT NULL CHECK (typeof(mapping_version) = 'integer' AND mapping_version BETWEEN 1 AND 9007199254740991),
     importer_version INTEGER NOT NULL CHECK (typeof(importer_version) = 'integer' AND importer_version BETWEEN 1 AND 9007199254740991),
@@ -144,7 +164,7 @@ CREATE TABLE historical_import_manifest (
         typeof(baseline_revision) = 'integer' AND baseline_revision BETWEEN 1 AND 9007199254740990
     ),
     reconciliation_id TEXT NOT NULL UNIQUE
-        CHECK (length(reconciliation_id) = 32 AND instr(reconciliation_id, char(0)) = 0
+        CHECK (typeof(reconciliation_id) = 'text' AND length(reconciliation_id) = 32 AND instr(reconciliation_id, char(0)) = 0
             AND reconciliation_id NOT GLOB '*[^0-9a-f]*'),
     staging_digest BLOB NOT NULL CHECK (typeof(staging_digest) = 'blob' AND length(staging_digest) = 32),
     manifest_digest BLOB NOT NULL CHECK (typeof(manifest_digest) = 'blob' AND length(manifest_digest) = 32)
@@ -211,21 +231,5 @@ BEGIN
     SELECT RAISE(ABORT, 'History allocator cannot be deleted');
 END;
 
-CREATE TRIGGER historical_binding_certified_no_insert BEFORE INSERT ON historical_binding
-WHEN EXISTS (SELECT 1 FROM historical_import_manifest WHERE archive_id = NEW.archive_id)
-BEGIN
-    SELECT RAISE(ABORT, 'Certified historical binding is immutable');
-END;
-
-CREATE TRIGGER historical_binding_certified_no_update BEFORE UPDATE ON historical_binding
-WHEN EXISTS (SELECT 1 FROM historical_import_manifest WHERE archive_id IN (OLD.archive_id, NEW.archive_id))
-BEGIN
-    SELECT RAISE(ABORT, 'Certified historical binding is immutable');
-END;
-
-CREATE TRIGGER historical_binding_certified_no_delete BEFORE DELETE ON historical_binding
-WHEN EXISTS (SELECT 1 FROM historical_import_manifest WHERE archive_id = OLD.archive_id)
-BEGIN
-    SELECT RAISE(ABORT, 'Certified historical binding is immutable');
-END;
+${certifiedEvidenceGuards}
 `;

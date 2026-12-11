@@ -15,7 +15,7 @@ export type StandardPracticeCommand = CommandIdentity & (
     | { kind: 'pause' | 'resume' | 'undo' | 'undo-winning' | 'done'; context: PracticeWorkspaceToken }
 );
 
-export type StandardRejection = 'player-not-found' | 'duplicate-session-id' | 'stale-input' | 'invalid-state' | 'invalid-attempt' | 'history-limit';
+export type StandardRejection = 'player-not-found' | 'duplicate-session-id' | 'stale-input' | 'invalid-state' | 'invalid-attempt' | 'history-limit' | 'evidence-limit';
 
 function token(value: PracticeWorkspaceToken): PracticeWorkspaceToken {
     return { sessionId: requiredText(value.sessionId, 'session ID'), inputRevision: count(value.inputRevision, 'input revision', 1) };
@@ -148,6 +148,7 @@ export function planPractice(command: StandardPracticeCommand, workspace: Worksp
         }
         const applied = advancePracticeAttempt(current, progress, turn, command.input);
         if (!applied) return 'invalid-attempt';
+        if (evidenceRevision === Number.MAX_SAFE_INTEGER) return 'evidence-limit';
         const writes = [saveAttempt(id, applied.attempt)];
         if (version === 1 && applied.attempt.input.kind === 'reported-outcome') {
             writes.push(write('UPDATE practice_format SET payload_version=2 WHERE id=1 AND payload_version=1', []));
@@ -187,6 +188,7 @@ export function planPractice(command: StandardPracticeCommand, workspace: Worksp
             updateToken,
         ], next: after(id, current.nextOrdinal, progress, evidenceRevision) };
         case 'undo': case 'undo-winning': {
+            if (evidenceRevision === Number.MAX_SAFE_INTEGER) return 'evidence-limit';
             const shortened = updated.current!;
             const final = current.attempts[current.attempts.length - 1];
             const writes = [write(`DELETE FROM practice_attempts WHERE session_id=? AND ordinal=?

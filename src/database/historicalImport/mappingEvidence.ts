@@ -4,8 +4,8 @@ import { bindableText } from '../repositories/commandProtocol';
 import { utf16le } from './sourceCapture';
 import type { SourceIndex, SourceNode, ValueKind } from './sourceIndex';
 
-export const mappingVersion = 1;
-export const importerVersion = 1;
+export const mappingVersion = 2;
+export const importerVersion = 2;
 export const decisionLimit = 500_000;
 
 export const fields = {
@@ -65,13 +65,8 @@ export class MappingLimitError extends Error {
 
 export function row(table: string, ...values: SqlValue[]): StageRow { return { table, values }; }
 
-export function uniqueIds<T>(values: readonly T[], id: (value: T) => string | undefined) {
-    const occurrences = new Map<string, number>();
-    for (const value of values) {
-        const key = id(value);
-        if (key !== undefined) occurrences.set(key, (occurrences.get(key) ?? 0) + 1);
-    }
-    return occurrences;
+export function bindingFits(...key: readonly (string | number)[]) {
+    return JSON.stringify(key).length <= 32_768;
 }
 
 export function sameData(left: unknown, right: unknown): boolean {
@@ -202,6 +197,17 @@ export class HistoricalMapping {
 
     keyed(node: SourceNode, editable = false) {
         return new RecordView(this, node, { dynamic: true, editable });
+    }
+
+    /** Ambiguous records still occupy each identity they could name. */
+    identityCounts(nodes: readonly SourceNode[], field: 'id' | 'ordinal' = 'id') {
+        const counts = new Map<string | number, number>();
+        for (const node of nodes) for (const member of this.index.entries(node)) {
+            if (member.name !== field) continue;
+            const key = field === 'id' ? this.index.string(member) : this.index.integer(member);
+            if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        return counts;
     }
 
     item(node: SourceNode, kind: ItemKind, disposition: ItemDisposition, duplicate: number | null = null) {

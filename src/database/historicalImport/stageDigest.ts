@@ -72,7 +72,11 @@ export async function* readTable(database: RepositoryDatabase, table: Table, lim
     const names = table.columns.map(column => tableName(column.name));
     const keyColumns = table.key.map(tableName).join(',');
     const order = keyColumns + (table.key.length > 1 ? '' : ' COLLATE BINARY');
-    const columns = names.flatMap((name, index) => [name, 'typeof(' + name + ') AS storage_' + index]).join(',');
+    const columns = names.flatMap((name, index) => {
+        const selected = [name, 'typeof(' + name + ') AS storage_' + index];
+        if (table.columns[index].storage === 'text') selected.push('CAST(' + name + ' AS BLOB) AS bytes_' + index);
+        return selected;
+    }).join(',');
     let key: SqlValue[] | undefined;
     while (true) {
         const filter = key ? ' WHERE (' + keyColumns + ') > (' + key.map(() => '?').join(',') + ')' : '';
@@ -84,17 +88,24 @@ export async function* readTable(database: RepositoryDatabase, table: Table, lim
     }
 }
 
-function validText(value: string) {
-    if (value.includes('\0')) return false;
-    for (let index = 0; index < value.length; index++) {
-        const unit = value.charCodeAt(index);
-        if (unit >= 0xdc00 && unit <= 0xdfff) return false;
-        if (unit >= 0xd800 && unit <= 0xdbff) {
-            const trail = value.charCodeAt(++index);
-            if (!(trail >= 0xdc00 && trail <= 0xdfff)) return false;
+function exactUtf8(value: string, bytes: unknown) {
+    if (!(bytes instanceof Uint8Array)) return false;
+    let offset = 0;
+    for (const char of value) {
+        const point = char.codePointAt(0)!;
+        if (point === 0 || (point >= 0xd800 && point <= 0xdfff)) return false;
+        if (point <= 0x7f) {
+            if (bytes[offset++] !== point) return false;
+            continue;
+        }
+        const length = point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+        const leading = [0, 0, 0xc0, 0xe0, 0xf0][length];
+        if (bytes[offset++] !== (leading | point >>> (6 * (length - 1)))) return false;
+        for (let shift = 6 * (length - 2); shift >= 0; shift -= 6) {
+            if (bytes[offset++] !== (0x80 | ((point >>> shift) & 0x3f))) return false;
         }
     }
-    return true;
+    return offset === bytes.length;
 }
 
 function checkedValues(table: Table, row: SqlRow): SqlValue[] {
@@ -104,7 +115,7 @@ function checkedValues(table: Table, row: SqlRow): SqlValue[] {
         if ((storage === 'null' && value === null && column.nullable) ||
             (storage === column.storage && (
                 (storage === 'integer' && typeof value === 'number' && Number.isSafeInteger(value)) ||
-                (storage === 'text' && typeof value === 'string' && validText(value)) ||
+                (storage === 'text' && typeof value === 'string' && exactUtf8(value, row['bytes_' + index])) ||
                 (storage === 'blob' && value instanceof Uint8Array)))) return value as SqlValue;
         throw new Error('Invalid historical SQLite storage class or transport value in ' + table.name + '.' + column.name);
     });

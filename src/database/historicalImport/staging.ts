@@ -23,6 +23,21 @@ const privateSchema = `CREATE TABLE ${progressTable} (
     cursor INTEGER NOT NULL CHECK(typeof(cursor)='integer' AND cursor>=0),
     candidate_digest BLOB CHECK(candidate_digest IS NULL OR (typeof(candidate_digest)='blob' AND length(candidate_digest)=32))
 )`;
+const progressSchema = [
+    [progressTable, privateSchema],
+    ['historical_stage_reserve_once', `CREATE TRIGGER historical_stage_reserve_once BEFORE INSERT ON ${progressTable}
+WHEN EXISTS (SELECT 1 FROM ${progressTable})
+BEGIN SELECT RAISE(ABORT, 'Historical stage already reserved'); END`],
+    ['historical_stage_guard_progress', `CREATE TRIGGER historical_stage_guard_progress BEFORE UPDATE ON ${progressTable}
+WHEN OLD.candidate_digest IS NOT NULL OR NEW.id IS NOT OLD.id OR NEW.archive_id IS NOT OLD.archive_id
+    OR NEW.fence_epoch IS NOT OLD.fence_epoch OR NEW.source_digest IS NOT OLD.source_digest
+    OR NEW.codec IS NOT OLD.codec OR NEW.mapping IS NOT OLD.mapping OR NEW.importer IS NOT OLD.importer
+    OR NOT ((NEW.cursor > OLD.cursor AND NEW.candidate_digest IS NULL)
+        OR (NEW.cursor = OLD.cursor AND NEW.candidate_digest IS NOT NULL))
+BEGIN SELECT RAISE(ABORT, 'Invalid historical stage progress transition'); END`],
+    ['historical_stage_retain_progress', `CREATE TRIGGER historical_stage_retain_progress BEFORE DELETE ON ${progressTable}
+BEGIN SELECT RAISE(ABORT, 'Historical stage reservation cannot be deleted'); END`],
+] as const;
 
 type Database = ReturnType<typeof createDatabaseOwner>;
 interface StagingEnvironment {
@@ -180,14 +195,20 @@ function identityParams(capture: SourceCapture) {
 async function reserve(database: Database, capture: SourceCapture) {
     const existing = await database.query({ kind: 'first', sql: 'SELECT 1 FROM sqlite_schema WHERE name=? AND type=\'table\'', params: [progressTable] });
     if (!existing) await database.transaction([
-        { kind: 'run', sql: privateSchema },
+        ...progressSchema.map(([, sql]) => ({ kind: 'run', sql } as const)),
         guard('INSERT INTO ' + progressTable + ' SELECT 1,?,?,?,?,?,?,0,NULL WHERE ' + pristine, ...identityParams(capture)),
     ]);
     return progress(database, capture);
 }
 
 async function progress(database: Database, capture: SourceCapture) {
-    const rows = await database.query({ kind: 'all', sql: 'SELECT * FROM ' + progressTable + ' LIMIT 2' });
+    const [schema, rows] = await database.transaction([
+        { kind: 'all', sql: "SELECT name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('table','trigger') LIMIT 5",
+            params: [progressTable] },
+        { kind: 'all', sql: 'SELECT * FROM ' + progressTable + ' LIMIT 2' },
+    ]);
+    if (schema.length !== progressSchema.length || progressSchema.some(([name, sql]) =>
+        !schema.some(entry => entry.name === name && entry.sql === sql))) throw new Error('Invalid historical staging progress schema');
     const state = rows[0];
     const digest = state?.candidate_digest;
     if (rows.length !== 1 || state.id !== 1 || state.archive_id !== capture.archiveId || state.fence_epoch !== capture.fenceEpoch ||

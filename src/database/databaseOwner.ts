@@ -104,6 +104,10 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                         "SELECT 1 FROM sqlite_schema WHERE name='historical_stage_progress'")) {
                         throw new Error('Private historical stage cannot be opened for gameplay');
                     }
+                    if (ownership === 'ordinary' && version === 5 && await db.getFirstAsync(
+                        'SELECT 1 FROM historical_archive WHERE NOT EXISTS (SELECT 1 FROM historical_authority) LIMIT 1')) {
+                        throw new Error('Unpublished historical archive cannot be opened for gameplay');
+                    }
                     if (ownership === 'private-historical-staging') {
                         const empty = version === 0 && !await db.getFirstAsync(
                             "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1");

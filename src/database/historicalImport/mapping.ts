@@ -1,7 +1,7 @@
 import { mapClassic } from './mapClassic';
 import { mapPractice } from './mapPractice';
 import { mapX01 } from './mapX01';
-import { HistoricalMapping, row, uniqueIds, type RecordView } from './mappingEvidence';
+import { bindingFits, HistoricalMapping, row, type RecordView } from './mappingEvidence';
 import type { CreateSha256 } from './sourceCapture';
 import type { SourceIndex } from './sourceIndex';
 
@@ -10,7 +10,8 @@ const stateFields = ['players', 'matches', 'currentMatch', 'currentLegState', 'c
     'aroundTheClockDartInTurn', 'aroundTheClockStartedAt', 'aroundTheClockWinnerPlayerId', 'aroundTheClockUndoStack', 'practice'] as const;
 
 function mapPlayers(map: HistoricalMapping, state: RecordView) {
-    const records = (state.array('players', true) ?? []).map(node => {
+    const nodes = state.array('players', true) ?? [];
+    const records = nodes.map(node => {
         const view = map.object(node, ['id', 'name', 'nickname', 'flag', 'isHidden', 'createdAt']);
         const id = view.text('id');
         const name = view.text('name', false, true);
@@ -20,10 +21,10 @@ function mapPlayers(map: HistoricalMapping, state: RecordView) {
         const createdAt = view.time('createdAt');
         return { node, id, name, nickname, flag, hidden, createdAt, valid: view.valid };
     });
-    const ids = uniqueIds(records, player => player.id);
+    const ids = map.identityCounts(nodes);
     for (const player of records) {
         const { node, id, name, nickname, flag, hidden, createdAt, valid } = player;
-        if (!valid || id === undefined || ids.get(id) !== 1 || name === undefined || createdAt === undefined) {
+        if (!valid || id === undefined || ids.get(id) !== 1 || !bindingFits(id) || name === undefined || createdAt === undefined) {
             const identityNode = map.index.entries(node).find(member => member.name === 'id');
             if (identityNode && id !== undefined && ids.get(id) !== 1) {
                 map.decision(node, 'id', identityNode, 'compatibility', 'ambiguous', 'contradictory');

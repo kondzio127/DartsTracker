@@ -3,7 +3,7 @@ import { applyAroundTheClockDart, type AroundTheClockState } from '../../engine/
 import type { AroundTheClockPlayerResult } from '../../types/domain';
 import { playerState, undoLimit } from '../repositories/classicWorkspace';
 import { generatedIdentity, type CreateSha256 } from './sourceCapture';
-import { row, sameData, uniqueIds, type HistoricalMapping, type RecordView } from './mappingEvidence';
+import { bindingFits, row, sameData, type HistoricalMapping, type RecordView } from './mappingEvidence';
 import type { SourceNode } from './sourceIndex';
 
 function hitMap(map: HistoricalMapping, node: SourceNode | undefined, maximum: number, completed: number) {
@@ -29,9 +29,20 @@ function inspectResult(map: HistoricalMapping, node: SourceNode, maximum: number
     const hits = view.use('hitsByNumber', 'object');
     if (!view.valid || playerId === undefined || completed === undefined || targetReached === undefined || dartsThrown === undefined ||
         bestStreak === undefined || completed !== (targetReached === maximum) || dartsThrown < targetReached ||
-        bestStreak > targetReached || (targetReached > 0 && bestStreak === 0)) return;
+        !streakPossible(dartsThrown, targetReached, bestStreak)) return;
     const hitsByNumber = hitMap(map, hits, maximum, targetReached);
     if (hitsByNumber) return { playerId, completed, targetReached, dartsThrown, bestStreak, hitsByNumber };
+}
+
+function streakPossible(darts: number, hits: number, best: number, current?: number) {
+    if (best > hits || hits > darts) return false;
+    if (hits === 0) return current === undefined || current === 0;
+    if (best === 0) return false;
+    const misses = darts - hits;
+    if (current === undefined) return Math.ceil(hits / best) - 1 <= misses;
+    const earlierHits = hits - current;
+    return current <= best && Math.ceil(earlierHits / best) <= misses &&
+        (current === best || earlierHits >= best);
 }
 
 function inspectSession(map: HistoricalMapping, node: SourceNode) {
@@ -44,23 +55,26 @@ function inspectSession(map: HistoricalMapping, node: SourceNode) {
     const best = view.number('bestStreak', 0, Number.MAX_SAFE_INTEGER, true);
     const roster = map.roster(view.array('playerIds', true), 4);
     const resultNodes = view.array('results', true) ?? [];
-    const results = maximum === undefined ? [] : resultNodes.map(node => inspectResult(map, node, maximum));
-    const verified = results.every((result, i) => !!result && result.playerId === roster?.[i] && result.completed === (result.playerId === winner));
-    const valid = view.valid && id !== undefined && createdAt !== undefined && finishedAt !== undefined &&
+    const results = resultNodes.map(node => maximum === undefined ? undefined : inspectResult(map, node, maximum));
+    const verifiedNodes = resultNodes.filter((_, i) => {
+        const result = results[i];
+        return !!result && result.playerId === roster?.[i] && result.completed === (result.playerId === winner);
+    });
+    const valid = view.valid && id !== undefined && bindingFits(id) && createdAt !== undefined && finishedAt !== undefined &&
         Date.parse(finishedAt) >= Date.parse(createdAt) && maximum !== undefined && winner !== undefined &&
-        roster !== undefined && roster.includes(winner) && results.length === roster.length && verified &&
+        roster !== undefined && roster.includes(winner) && results.length === roster.length && verifiedNodes.length === roster.length &&
         !view.has('playerId') && !view.has('dartsThrown') && !view.has('bestStreak');
     if (view.get('dartsThrown')) map.decision(node, 'dartsThrown', view.get('dartsThrown'), 'compatibility', 'aggregate');
     if (view.get('bestStreak')) map.decision(node, 'bestStreak', view.get('bestStreak'), 'compatibility', 'aggregate');
     return { node, id, createdAt, finishedAt, maximum, winner, roster, valid, results: results as AroundTheClockPlayerResult[],
         projection: { kind: 'classic-aggregate' as const, origin: map.origin(node),
-            verifiedResultNodes: resultNodes.filter((_, i) => view.valid && verified && results[i] !== undefined).map(node => map.origin(node)),
+            verifiedResultNodes: verifiedNodes.map(node => map.origin(node)),
             ...(legacyWinner && map.result.players.has(legacyWinner) ? { reportedWinner: legacyWinner } : {}),
             ...(total !== undefined ? { sessionDarts: total } : {}),
             ...(best !== undefined && (total === undefined || best <= total) ? { sessionBestStreak: best } : {}),
             ...(maximum !== undefined ? { maximum } : {}),
-            coverage: { source: resultNodes.length, classified: verified ? resultNodes.length : 0,
-                excluded: verified ? 0 : resultNodes.length } } };
+            coverage: { source: resultNodes.length, classified: verifiedNodes.length,
+                excluded: resultNodes.length - verifiedNodes.length } } };
 }
 
 function checkpoints(map: HistoricalMapping, node: SourceNode | undefined, roster: readonly string[], maximum?: number) {
@@ -85,7 +99,8 @@ function checkpoints(map: HistoricalMapping, node: SourceNode | undefined, roste
         maximum = maxTarget;
         const completed = isFinished ? maxTarget : currentTarget - 1;
         const hitsByNumber = hitMap(map, hits, maxTarget, completed);
-        if (!hitsByNumber || (completed > 0 && bestStreak === 0) || (isFinished && currentStreak === 0)) return;
+        if (!hitsByNumber || !streakPossible(dartsThrown, completed, bestStreak, currentStreak) ||
+            (isFinished && currentStreak === 0)) return;
         const state = { maxTarget, currentTarget, dartsThrown, currentStreak, bestStreak, isFinished, hitsByNumber };
         try {
             states.push([id, playerState(JSON.stringify(state), maxTarget)]);
@@ -111,7 +126,7 @@ const workspaceNames = ['aroundTheClockPlayerIds', 'aroundTheClockStatesByPlayer
 export async function mapClassic(map: HistoricalMapping, state: RecordView, createSha256: CreateSha256) {
     const sourceHistory = state.array('aroundTheClockSessions', true) ?? [];
     const history = sourceHistory.map(node => inspectSession(map, node));
-    const ids = uniqueIds(history, record => record.id);
+    const ids = map.identityCounts(sourceHistory);
     map.result.classicHistory = sourceHistory.length;
     const rosterNode = state.get('aroundTheClockPlayerIds');
     const rosterEntries = state.array('aroundTheClockPlayerIds', true);
@@ -127,7 +142,12 @@ export async function mapClassic(map: HistoricalMapping, state: RecordView, crea
     let workspace: { id: string; rows: ReturnType<typeof row>[] } | undefined;
     const possibleWorkspace = (rosterEntries?.length ?? 0) > 0 || (statesNode && map.index.entries(statesNode).length > 0) ||
         state.has('aroundTheClockStartedAt') || state.has('aroundTheClockWinnerPlayerId') || stack.length > 0 ||
-        (index ?? 0) !== 0 || (slot ?? 0) !== 0 || workspaceNames.some(name => state.has(name) && !state.get(name));
+        (index ?? 0) !== 0 || (slot ?? 0) !== 0 || workspaceNames.some(name => state.has(name) && (
+            !state.get(name) || (name === 'aroundTheClockPlayerIds' && !rosterEntries) ||
+            (name === 'aroundTheClockStatesByPlayer' && !statesNode) ||
+            (name === 'aroundTheClockUndoStack' && state.get(name)?.kind !== 'array') ||
+            (name === 'aroundTheClockCurrentPlayerIndex' && index === undefined) ||
+            (name === 'aroundTheClockDartInTurn' && slot === undefined)));
     if (possibleWorkspace) {
         const anchor = rosterNode ?? statesNode ?? state.node;
         const roster = map.roster(rosterEntries, 4);
@@ -199,8 +219,6 @@ export async function mapClassic(map: HistoricalMapping, state: RecordView, crea
             map.item(anchor, 'classic-workspace', 'blocker');
             map.block('classic-editable-state-unresolved', anchor);
         }
-    } else if (workspaceNames.some(name => state.has(name) && state.get(name)?.kind === 'null')) {
-        map.block('classic-workspace-shape-unresolved', state.node);
     }
 
     for (const session of history) {

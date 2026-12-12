@@ -2,7 +2,7 @@ import type { ClockProgress, PracticeAttempt, PracticeObservation } from '../../
 import { clockTarget } from '../../types/practice';
 import { applyClockAttempt, clockTurn, validatePracticeObservation } from '../../engine/practiceAroundTheClock';
 import { validateIntendedTarget } from '../../engine/scoringValidation';
-import { row, uniqueIds, type HistoricalMapping, type RecordView } from './mappingEvidence';
+import { bindingFits, row, type HistoricalMapping, type RecordView } from './mappingEvidence';
 import type { SourceNode } from './sourceIndex';
 
 function inspectAttempt(map: HistoricalMapping, node: SourceNode) {
@@ -53,11 +53,7 @@ function inspectSession(map: HistoricalMapping, view: RecordView, version: 1 | 2
         map.replay(entry);
         return knownRules ? inspectAttempt(map, entry) : undefined;
     });
-    const ordinalCounts = uniqueIds(attempts, attempt => {
-        const ordinal = map.index.entries(attempt).filter(member => member.name === 'ordinal');
-        const value = ordinal.length === 1 ? map.index.integer(ordinal[0]) : undefined;
-        return value === undefined ? undefined : String(value);
-    });
+    const ordinalCounts = map.identityCounts(attempts, 'ordinal');
     const accepted: { node: SourceNode; attempt: PracticeAttempt; slot: number }[] = [];
     let previous = 0;
     let progress: ClockProgress | undefined = roster && { completedTargets: Object.fromEntries(roster.map(id => [id, 0])),
@@ -67,7 +63,7 @@ function inspectSession(map: HistoricalMapping, view: RecordView, version: 1 | 2
         for (const [index, attempt] of parsed.entries()) {
             const turn = clockTurn(format, progress);
             if (!turn || !attempt || attempt.playerId !== turn.playerId || attempt.ordinal <= previous ||
-                attempt.ordinal >= nextOrdinal || ordinalCounts.get(String(attempt.ordinal)) !== 1 ||
+                attempt.ordinal >= nextOrdinal || ordinalCounts.get(attempt.ordinal) !== 1 ||
                 attempt.input.intendedTarget.segment !== turn.target.segment || (version === 1 && attempt.input.kind !== 'dart')) break;
             accepted.push({ node: attempts[index], attempt, slot: turn.dartSlot });
             previous = attempt.ordinal;
@@ -79,7 +75,8 @@ function inspectSession(map: HistoricalMapping, view: RecordView, version: 1 | 2
         (terminal ? endedAt !== undefined && Date.parse(endedAt) >= Date.parse(createdAt) : endedAt === undefined) &&
         (status === 'completed' ? winner !== undefined && winner === progress?.winnerPlayerId : winner === undefined && !progress?.winnerPlayerId);
     return { node, id, createdAt, status, endedAt, winner, roster, nextOrdinal, attempts, accepted, knownRules,
-        valid: shape && accepted.length === attempts.length };
+        valid: shape && accepted.length === attempts.length && bindingFits(id) &&
+            accepted.every(entry => bindingFits(id, entry.attempt.ordinal)) };
 }
 
 export function mapPractice(map: HistoricalMapping, state: RecordView) {
@@ -114,7 +111,7 @@ export function mapPractice(map: HistoricalMapping, state: RecordView) {
     const sessions = nodes.map(node => inspectSession(map, map.object(node,
         ['id', 'mode', 'rulesRevision', 'playerIds', 'createdAt', 'endedAt', 'status', 'winnerPlayerId', 'attempts', 'nextOrdinal'], true),
         version, node !== current));
-    const ids = uniqueIds(sessions, session => session.id);
+    const ids = map.identityCounts(nodes);
     let restored = false;
     for (const session of sessions) {
         const { node, id, roster, createdAt, status, endedAt, winner, nextOrdinal, accepted, attempts } = session;

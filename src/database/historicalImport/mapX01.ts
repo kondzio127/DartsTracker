@@ -3,7 +3,7 @@ import { applyDart, commitTurn, createDartThrow, createInitialLegState, type Dar
 import type { DartMultiplier, Leg, Match, Visit } from '../../types/domain';
 import type { CompatibilityRecord } from '../repositories/historicalMembership';
 import { generatedIdentity, type CreateSha256 } from './sourceCapture';
-import { row, sameData, uniqueIds, type HistoricalMapping, type RecordView } from './mappingEvidence';
+import { bindingFits, row, sameData, type HistoricalMapping, type RecordView } from './mappingEvidence';
 import type { SourceNode } from './sourceIndex';
 
 const matchFields = ['id', 'mode', 'startScore', 'bestOfLegs', 'bestOfSets', 'createdAt', 'finishedAt', 'abandonedAt', 'status',
@@ -63,7 +63,9 @@ function inspectVisit(map: HistoricalMapping, node: SourceNode, legId: string | 
         before !== undefined && after !== undefined && total !== undefined && createdAt !== undefined && bust !== undefined &&
         checkout !== undefined && !contradictorySummary && !contradictorySlots && (fullDetails ||
             (!modern && observedDarts !== undefined && !checkout && !bust && after > 1));
-    const eligible = !contradictorySummary && !contradictorySlots;
+    const parentMatches = leg !== undefined && leg === legId;
+    const eligible = parentMatches && !contradictorySummary && !contradictorySlots &&
+        (before !== undefined || !view.has('remainingBefore'));
     const totalNode = view.get('totalScore');
     const totalToken = totalNode?.kind === 'number' ? map.index.token(totalNode) : '';
     const oldFraction = padding && totalToken.length <= 32 ? Number(totalToken) : undefined;
@@ -74,15 +76,13 @@ function inspectVisit(map: HistoricalMapping, node: SourceNode, legId: string | 
     if (padding) map.decision(node, 'scores', view.get('scores'), 'compatibility', 'aggregate');
     const aggregate: Aggregate = {
         source: map.origin(node),
-        ...(eligible && bust === false && allPoints !== undefined ? { total: allPoints } : {}),
-        ...(eligible && bust === true && before !== undefined && before === after ? { total: 0 } : {}),
         ...(eligible && bust === true && ((allPoints ?? 0) > 0 || attempted !== undefined)
             ? { attemptedTotal: (allPoints ?? 0) > 0 ? allPoints : attempted } : {}),
         ...(eligible && observedDarts !== undefined ? { observedDarts } : {}),
         ...(darts.length ? { landings: darts.map(({ position, dart }) => ({ position, ...dart })) } : {}),
     };
     return { node, id, player, createdAt, total, before, after, bust, checkout, darts, scored, fullDetails, valid,
-        aggregate, eligible, padding };
+        aggregate, eligible, allPoints };
 }
 
 function rotated(roster: string[], start: string) {
@@ -90,11 +90,11 @@ function rotated(roster: string[], start: string) {
     return [...roster.slice(index), ...roster.slice(0, index)];
 }
 
-function replayLeg(leg: LegEvidence, roster: string[], startScore: number, edited: boolean) {
+function replayLeg(map: HistoricalMapping, leg: LegEvidence, roster: string[], startScore: number, edited: boolean) {
     if (!leg.valid || !leg.start || !roster.includes(leg.start)) return;
     let state = createInitialLegState(rotated(roster, leg.start), startScore);
     const visits: Visit[] = [];
-    const ids = uniqueIds(leg.visits, visit => visit.id);
+    const ids = map.identityCounts(leg.visits.map(visit => visit.node));
     for (const evidence of leg.visits) {
         const { id, player, before, after, total, bust, checkout, createdAt, darts, scored, fullDetails, valid } = evidence;
         if (!valid || !id || ids.get(id) !== 1 || state.winnerPlayerId || player !== state.currentPlayerId ||
@@ -131,17 +131,24 @@ function projectLeg(leg: LegEvidence, roster: string[] | undefined, startScore: 
         if (start && visit.eligible && start.currentPlayerId === visit.player && visit.after !== undefined &&
             (visit.before === undefined || visit.before === start.turnStartRemaining)) {
             const remaining = start.turnStartRemaining;
+            let result = start;
+            if (visit.fullDetails) for (const { dart } of visit.darts) result = applyDart(result, dart);
+            const attempted = fact.attemptedTotal;
+            const bustProven = visit.fullDetails ? result.turnStatus === 'BUST' && result.turnDarts.length === visit.darts.length
+                : attempted !== undefined && (remaining - attempted < 0 || remaining - attempted === 1 ||
+                    (remaining === attempted && visit.total === 0));
             if (visit.bust === true && visit.checkout === false && visit.after === remaining &&
-                (visit.total === 0 || fact.attemptedTotal !== undefined)) {
+                bustProven) {
                 fact.total = 0;
-            } else if (visit.bust === false && fact.total !== undefined && remaining - fact.total === visit.after &&
+            } else if (visit.bust === false && visit.allPoints !== undefined && remaining - visit.allPoints === visit.after &&
                 ((visit.checkout === false && visit.after > 1) ||
                     (visit.checkout === true && visit.after === 0 && index === leg.visits.length - 1 && visit.player === leg.winner))) {
-                if (visit.checkout) {
-                    let result = start;
-                    if (visit.fullDetails) for (const { dart } of visit.darts) result = applyDart(result, dart);
-                    fact.checkout = visit.fullDetails ? result.turnStatus === 'CHECKOUT' && result.turnDarts.length === visit.darts.length
-                        ? 'verified-double-out' : undefined : 'legacy-reported';
+                if (visit.fullDetails && (result.turnDarts.length !== visit.darts.length ||
+                    result.turnStatus !== (visit.checkout ? 'CHECKOUT' : 'IN_PROGRESS'))) {
+                    start = undefined;
+                } else {
+                    fact.total = visit.allPoints;
+                    if (visit.checkout) fact.checkout = visit.fullDetails ? 'verified-double-out' : 'legacy-reported';
                 }
             } else {
                 start = undefined;
@@ -203,11 +210,12 @@ function inspectMatch(map: HistoricalMapping, node: SourceNode, active: boolean)
     if (!view.has('visitCompletionPolicy')) map.decision(node, 'visitCompletionPolicy', undefined, 'derived', 'default');
     const wins = roster && scoreMap(map, winsNode, roster);
     const winning = roster && Object.fromEntries(roster.map(player => [player, 0]));
-    const distinct = uniqueIds(legs, leg => leg.id);
+    const distinct = map.identityCounts(legNodes);
     const replays: X01LegState[] = [];
     if (roster && start !== undefined) for (const [index, leg] of legs.entries()) {
-        if (!leg.id || distinct.get(leg.id) !== 1 || leg.sequence !== index + 1 || leg.start !== roster[index % roster.length]) break;
-        const replay = replayLeg(leg, roster, start, false);
+        if (!id || !leg.id || distinct.get(leg.id) !== 1 || leg.sequence !== index + 1 || leg.start !== roster[index % roster.length] ||
+            !bindingFits(id, leg.id) || leg.visits.some(visit => visit.id !== undefined && !bindingFits(id, leg.id!, visit.id))) break;
+        const replay = replayLeg(map, leg, roster, start, false);
         if (!replay || !leg.winner || !winning || winning[leg.winner] === undefined) break;
         if (replay.visits.some(visit => (created && Date.parse(visit.createdAt) < Date.parse(created)) ||
             (finished && Date.parse(visit.createdAt) > Date.parse(finished)) ||
@@ -217,7 +225,7 @@ function inspectMatch(map: HistoricalMapping, node: SourceNode, active: boolean)
     }
     const threshold = Math.floor((best ?? 1) / 2) + 1;
     const leaders = winning ? Object.values(winning).filter(wins => wins >= threshold) : [];
-    const valid = view.valid && id !== undefined && mode === 'X01' && start !== undefined && roster !== undefined && created !== undefined &&
+    const valid = view.valid && id !== undefined && bindingFits(id) && mode === 'X01' && start !== undefined && roster !== undefined && created !== undefined &&
         (policy === undefined || policy === 'automatic' || policy === 'manual') && (!winsNode || !!wins && sameData(wins, winning)) &&
         (status === 'COMPLETED' ? !!finished && !abandoned && leaders.length === 1 && last(legs)?.winner !== undefined &&
             winning![last(legs)!.winner!] === threshold && (!created || Date.parse(finished) >= Date.parse(created)) :
@@ -270,7 +278,8 @@ function compatibility(map: HistoricalMapping, match: MatchEvidence) {
 }
 
 function projectVisits(map: HistoricalMapping, owner: SourceNode, visits: Aggregate[]) {
-    const eligible = visits.filter(visit => visit.total !== undefined || visit.checkout || visit.landings?.length || visit.observedDarts !== undefined);
+    const eligible = visits.filter(visit => visit.total !== undefined || visit.attemptedTotal !== undefined ||
+        visit.checkout || visit.landings?.length || visit.observedDarts !== undefined);
     map.result.compatibility.set(owner.id, {
         kind: 'x01-aggregate', origin: map.origin(owner), visits,
         coverage: { source: visits.length, classified: eligible.length, excluded: visits.length - eligible.length },
@@ -301,10 +310,12 @@ async function restoreWorkspace(map: HistoricalMapping, state: RecordView, match
         const result = boardDart(dart.number('score', 0, 60), dart.number('segment', 0, 25), dart.number('multiplier', 1, 3));
         return dart.valid ? result : undefined;
     });
-    if (!view.valid || !id || start !== match.start || !sameData(order, rotated(roster, startPlayer)) ||
+    if (!view.valid || !id || !bindingFits(match.id!, id) ||
+        visits.some(visit => visit.id !== undefined && !bindingFits(match.id!, id, visit.id)) ||
+        start !== match.start || !sameData(order, rotated(roster, startPlayer)) ||
         !scores || !wins || !sameData(wins, match.winning) || drafts.length > 3 || draft.some(d => !d) ||
         (archived && (!winner || archived !== last(match.legs)))) return;
-    let replay = replayLeg(leg, roster, start!, true);
+    let replay = replayLeg(map, leg, roster, start!, true);
     if (!replay || replay.currentPlayerId !== current || replay.turnStartRemaining !== turnStart ||
         replay.visits.some(visit => Date.parse(visit.createdAt) < Date.parse(match.created!))) return;
     if (winner) {
@@ -319,7 +330,8 @@ async function restoreWorkspace(map: HistoricalMapping, state: RecordView, match
         const newId = await generatedIdentity('x01-recovered-leg', map.archiveId, idNode.id, createSha256);
         const fixed = completeX01LegIfNeeded({ matches: [], currentMatch: domainMatch, currentLegState: replay,
             currentLegId: id, currentLegWins: wins }, { visitId: terminalVisit.id, nextLegId: newId, now: terminalVisit.createdAt });
-        if (fixed.matchFinished || !fixed.state.currentLegState || newId === id || match.legs.some(leg => leg.id === newId)) return;
+        if (fixed.matchFinished || !fixed.state.currentLegState || !bindingFits(match.id!, newId) ||
+            newId === id || match.legs.some(leg => leg.id === newId)) return;
         return { leg, replay, open: fixed.state.currentLegState, openId: newId, openSequence: fixed.state.currentMatch!.legs.length + 1, archived };
     }
     for (const dart of draft as DartThrow[]) {
@@ -333,21 +345,22 @@ async function restoreWorkspace(map: HistoricalMapping, state: RecordView, match
 }
 
 export async function mapX01(map: HistoricalMapping, state: RecordView, createSha256: CreateSha256) {
-    const history = (state.array('matches', true) ?? []).map(node => inspectMatch(map, node, false));
+    const historyNodes = state.array('matches', true) ?? [];
+    const history = historyNodes.map(node => inspectMatch(map, node, false));
     const activeNode = state.use('currentMatch', 'object', true);
     const activeLeg = state.use('currentLegState', 'object', true);
     const idNode = state.use('currentLegId', 'string', true);
     const hasWorkspace = state.has('currentMatch') || state.has('currentLegState') || state.has('currentLegId');
     const active = activeNode && inspectMatch(map, activeNode, true);
-    const ids = uniqueIds(history, match => match.id);
-    const candidates = active && active.id && history.filter(match => match.id === active.id);
-    const canonical = candidates && candidates.length === 1 ? candidates[0] : undefined;
+    const ids = map.identityCounts(historyNodes);
+    const occurrences = active?.id === undefined ? undefined : ids.get(active.id) ?? 0;
+    const canonical = occurrences === 1 ? history.find(match => match.id === active?.id) : undefined;
     if (canonical && active && !map.index.entries(canonical.node).some(node => node.name === 'status') && canonical.status === 'ABANDONED') {
         canonical.status = 'IN_PROGRESS';
         canonical.comparison.status = 'IN_PROGRESS';
     }
     const equivalent = !!active?.valid && !!canonical?.valid && sameData(active.comparison, canonical.comparison);
-    const recovery = active && activeLeg && idNode && (equivalent || (candidates && !candidates.length))
+    const recovery = active && activeLeg && idNode && (equivalent || occurrences === 0)
         ? await restoreWorkspace(map, state, active, activeLeg, idNode, createSha256) : undefined;
     if (hasWorkspace && !recovery) {
         const anchor = activeLeg ?? idNode ?? state.node;

@@ -187,7 +187,7 @@ async function inspect(db: DatabaseSync, request: VerificationRequest, reopen: b
     const evidence = {
         archiveId: id.archiveId, sourceKey: id.sourceKey, sourceFenceEpoch: id.sourceFenceEpoch, sourceDigest: source.digest,
         present: source.text !== null, sourceCodeUnits: source.units, sourceBytes: 2 * source.units, codecVersion: 1, schemaVersion: 5,
-        mappingVersion: 2, importerVersion: 2, stagingDigest: digest, bootstrapRevision: baseline, receiptFloor: baseline,
+        mappingVersion: id.mappingVersion, importerVersion: id.importerVersion, stagingDigest: digest, bootstrapRevision: baseline, receiptFloor: baseline,
         playableClassicFrames: ledger.frames, itemCounts, compatibility: ledger.compatibility, blockers: ledger.blockers,
         coverage: ledger.coverage, duplicateWitnesses: duplicates, generatedIdentities: ledger.generatedIdentities, historyPositions: ledger.lanes
     };
@@ -195,7 +195,7 @@ async function inspect(db: DatabaseSync, request: VerificationRequest, reopen: b
     const diagnostics = (request.report as { verification?: { integrity?: unknown; foreignKeys?: unknown } }).verification;
     requireProof(diagnostics?.integrity === 'ok' && diagnostics.foreignKeys === 'ok', 'report-integrity');
     const manifestMaterial = [id.archiveId, id.sourceKey, id.sourceFenceEpoch, 1, Number(source.text !== null), source.units, source.digest,
-    id.authorityEpoch, 5, 2, 2, 1, baseline, baseline, id.reconciliationId, digest];
+    id.authorityEpoch, 5, id.mappingVersion, id.importerVersion, 1, baseline, baseline, id.reconciliationId, digest];
     const frame = Buffer.from(JSON.stringify(manifestMaterial), 'utf16le');
     const manifestDigest = createHash('sha256').update('DartsTracker/manifest/1\0', 'ascii').update(length64(frame.length)).update(frame).digest('hex');
     const xs = ledger.stats.x01;

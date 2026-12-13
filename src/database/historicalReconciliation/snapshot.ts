@@ -79,7 +79,8 @@ export function validateIdentity(id: Identity) {
         requireProof(typeof value === 'string' && value.length === 64 && /^[0-9a-f]+$/.test(value), 'expected-digest');
     }
     requireProof(id.sourceKey === sourceKey && id.schemaVersion === 5 && id.codecVersion === 1 &&
-        id.mappingVersion === 2 && id.importerVersion === 2 && id.framingVersion === 1, 'expected-version');
+        (id.mappingVersion === 2 || id.mappingVersion === 3) && id.importerVersion === id.mappingVersion &&
+        id.framingVersion === 1, 'expected-version');
 }
 
 function headerRows(db: DatabaseSync, table: 'historical_archive' | 'historical_stage_progress') {
@@ -190,7 +191,7 @@ export function seal(db: DatabaseSync, id: Identity, source: string, stage: stri
     const rows = headerRows(db, 'historical_stage_progress');
     const r = rows[0];
     requireProof(rows.length === 1 && r.id === 1 && r.archive_id === id.archiveId && r.fence_epoch === id.sourceFenceEpoch &&
-        r.codec === 1 && r.mapping === 2 && r.importer === 2 && r.source_digest instanceof Uint8Array &&
+        r.codec === 1 && r.mapping === id.mappingVersion && r.importer === id.importerVersion && r.source_digest instanceof Uint8Array &&
         Buffer.from(r.source_digest).toString('hex') === source, 'reservation-identity');
     requireProof(r.candidate_digest instanceof Uint8Array && Buffer.from(r.candidate_digest).toString('hex') === stage, 'candidate-seal');
     requireProof(r.cursor === cursor, 'final-cursor');

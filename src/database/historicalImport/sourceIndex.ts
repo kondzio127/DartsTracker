@@ -193,6 +193,18 @@ export class SourceIndex {
     integer(node: SourceNode): number | undefined {
         if (node.kind === 'number' && node.valueEnd - node.valueStart <= tokenLimit) return exactInteger(this.token(node));
     }
+
+    /** Collision evidence can exclude a typed record without making this token admissible. */
+    competingIdentity(node: SourceNode, field: 'id' | 'ordinal'): string | number | undefined {
+        if (field === 'ordinal') {
+            if (node.kind === 'number') return parseInteger(this.token(node));
+            return;
+        }
+        // A typed string contains at most tokenLimit - 2 decoded units, each of which can use six source units.
+        if (node.kind !== 'string' || node.valueEnd - node.valueStart > 6 * (tokenLimit - 2) + 2) return;
+        const decoded: string = JSON.parse(this.token(node));
+        if (decoded.length <= tokenLimit - 2) return decoded;
+    }
 }
 
 const integralGrammar = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/;
@@ -200,6 +212,10 @@ const integralGrammar = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+)
 /** Establish exact integral magnitude using decimal digits before any binary conversion. */
 export function exactInteger(token: string): number | undefined {
     if (token.length > tokenLimit) return;
+    return parseInteger(token);
+}
+
+function parseInteger(token: string): number | undefined {
     const match = integralGrammar.exec(token);
     if (!match || match[0].length !== token.length) return;
     const [, negative, integer, fraction = '', exponent = '0'] = match;
@@ -207,8 +223,8 @@ export function exactInteger(token: string): number | undefined {
     if (!digits) return negative ? -0 : 0;
     const significand = digits.replace(/0+$/, '');
     const exponentDigits = exponent.replace(/^[+-]?0*/, '');
-    // Any exponent beyond this bound cannot produce a nonzero safe integer from a bounded token.
-    if (exponentDigits.length > 5) return;
+    // A larger exponent cannot cancel the decimal scale of an interpretation-bounded token.
+    if (exponentDigits.length > String(interpretationLimit).length) return;
     const power = Number(exponent) - fraction.length + digits.length - significand.length;
     if (power < 0 || significand.length + power > 16) return;
     const magnitude = Number(significand + '0'.repeat(power));

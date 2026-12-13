@@ -4,8 +4,8 @@ import { bindableText } from '../repositories/commandProtocol';
 import { utf16le } from './sourceCapture';
 import type { SourceIndex, SourceNode, ValueKind } from './sourceIndex';
 
-export const mappingVersion = 2;
-export const importerVersion = 2;
+export const mappingVersion = 3;
+export const importerVersion = 3;
 export const decisionLimit = 500_000;
 
 export const fields = {
@@ -204,7 +204,7 @@ export class HistoricalMapping {
         const counts = new Map<string | number, number>();
         for (const node of nodes) for (const member of this.index.entries(node)) {
             if (member.name !== field) continue;
-            const key = field === 'id' ? this.index.string(member) : this.index.integer(member);
+            const key = this.index.competingIdentity(member, field);
             if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
         }
         return counts;

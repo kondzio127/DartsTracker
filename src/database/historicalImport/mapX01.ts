@@ -42,7 +42,8 @@ function inspectVisit(map: HistoricalMapping, node: SourceNode, legId: string | 
     if (scores && count > 0 && count <= 3 && !padding) {
         for (let index = 0; index < count; index++) {
             const score = map.index.integer(scores[index]);
-            if (score !== undefined && score >= 0 && score <= 60) {
+            if (score !== undefined && score >= 0 && score <= 60 &&
+                (score <= 20 || score === 25 || score === 50 || (score % 2 === 0 && score <= 40) || score % 3 === 0)) {
                 scored.push({ position: index + 1, score });
                 const dart = boardDart(score, segments?.[index] && map.index.integer(segments[index]),
                     multipliers?.[index] && map.index.integer(multipliers[index]));
@@ -134,13 +135,19 @@ function projectLeg(leg: LegEvidence, roster: string[] | undefined, startScore: 
             let result = start;
             if (visit.fullDetails) for (const { dart } of visit.darts) result = applyDart(result, dart);
             const attempted = fact.attemptedTotal;
+            let prefixRemaining = remaining;
+            // Aggregate totals have no dart prefix. Individual scores can prove termination without rings.
+            const reachable = fact.observedDarts === undefined || visit.scored.slice(0, -1).every(({ score }) => {
+                prefixRemaining -= score;
+                return prefixRemaining > 1;
+            });
             const bustProven = visit.fullDetails ? result.turnStatus === 'BUST' && result.turnDarts.length === visit.darts.length
                 : attempted !== undefined && (remaining - attempted < 0 || remaining - attempted === 1 ||
                     (remaining === attempted && visit.total === 0));
-            if (visit.bust === true && visit.checkout === false && visit.after === remaining &&
+            if (reachable && visit.bust === true && visit.checkout === false && visit.after === remaining &&
                 bustProven) {
                 fact.total = 0;
-            } else if (visit.bust === false && visit.allPoints !== undefined && remaining - visit.allPoints === visit.after &&
+            } else if (reachable && visit.bust === false && visit.allPoints !== undefined && remaining - visit.allPoints === visit.after &&
                 ((visit.checkout === false && visit.after > 1) ||
                     (visit.checkout === true && visit.after === 0 && index === leg.visits.length - 1 && visit.player === leg.winner))) {
                 if (visit.fullDetails && (result.turnDarts.length !== visit.darts.length ||

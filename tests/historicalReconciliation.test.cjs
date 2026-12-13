@@ -12,7 +12,7 @@ const { createHistoricalStagingOwner } = require(dbRoot + 'historicalImport/stag
 const identity = {
   archiveId: '71'.repeat(16), sourceFenceEpoch: '42'.repeat(16), sourceKey: 'darts-tracker-store-v1',
   authorityEpoch: 'ac'.repeat(16), reconciliationId: 'ed'.repeat(16), schemaVersion: 5, codecVersion: 1,
-  mappingVersion: 2, importerVersion: 2, framingVersion: 1
+  mappingVersion: 3, importerVersion: 3, framingVersion: 1
 };
 const sha = () => createHash('sha256');
 const bytes = n => {
@@ -102,7 +102,7 @@ for (const [name, value] of Object.entries(inputs)) {
       // Independent empty 005 schema, pristine metadata, revision 1 and no historical rows.
       assert.equal(r.sourceDigest, '9680ca87a10f8ccdd3a91c7f7742d448326614c7cc1bdc85672a32f71df711af');
       assert.equal(r.stageDigest, '3650d9c462aea04e79cfc78d0edbe112aaba8a5eb6d68fc4317535267ea13a8a');
-      assert.equal(r.manifestDigest, '3d6f9eac5276a3232a22d53356c44f31f370e0d62e5299382e19f10f4c6be854');
+      assert.equal(r.manifestDigest, '4e4afd5e674bfe5ad4f0866dc858d0042a7418f8fe34e6f32027c1878598f887');
       assert.equal(r.eligibility.threeDartAverage, null);
     }
     if (name === 'mixed') {
@@ -164,13 +164,15 @@ test('verification refuses interrupted reads and independently supplied identity
   assert.equal((await verifyHistoricalStage({ ...request, signal: controller.signal, checkpoint: () => controller.abort() })).reason, 'interrupted');
 });
 
-test('score-only chronology refuses the importer credit after reaching one remaining', async t => {
+test('score-only chronology refuses the former importer credit after reaching one remaining', async t => {
   const envelope = JSON.parse(inputs.v1);
   envelope.state.matches[0].legs[0].visits[0].scores = [39, 1];
   const { request } = await stage(t, JSON.stringify(envelope));
   const fact = request.report.compatibility.find(c => c.kind === 'x01-aggregate').visits[0];
-  assert.equal(fact.total, 40);
-  assert.equal(fact.checkout, 'legacy-reported');
+  assert.equal(fact.total, undefined);
+  assert.equal(fact.checkout, undefined);
+  Object.assign(fact, { total: 40, checkout: 'legacy-reported' });
+  Object.assign(fact.eligibility, { creditedScore: true, legacyCheckout: true });
   assert.equal((await verifyHistoricalStage(request)).reason, 'report-compatibility');
 });
 
@@ -258,8 +260,10 @@ test('overlong escape spelling cannot hide a decoded competing identity', async 
   const player = id => '{"id":"' + id + '","name":"Synthetic","createdAt":"2024-01-01T00:00:00Z"}';
   const source = '{"version":4,"state":{"players":[' + player(name) + ',' + player(token) + ']}}';
   const { file, request } = await stage(t, source);
-  assert.equal(file.open().native.prepare('SELECT count(*) n FROM players').get().n, 1);
-  assert.equal((await verifyHistoricalStage(request)).reason, 'unexpected-row-players');
+  assert.equal(file.open().native.prepare('SELECT count(*) n FROM players').get().n, 0);
+  const r = await verifyHistoricalStage(request);
+  assert.equal(r.outcome, 'eligible-for-review');
+  assert.equal(r.itemCounts.player.compatibility, 2);
 });
 
 test('three editable manual darts preserve the untouched visit history', async t => {
@@ -365,9 +369,11 @@ test('unsupported and oversized Standard spellings still compete for an attempt 
   assert.notEqual(value, inputs.practiceV2);
   const { request } = await stage(t, value);
   const prefix = request.report.compatibility.find(c => c.kind === 'standard-replay-prefix');
-  assert.equal(prefix.coverage.classified, 1);
+  assert.equal(prefix.coverage.classified, 0);
   const r = await verifyHistoricalStage(request);
-  assert.equal(r.reason, 'unexpected-row-historical_item', JSON.stringify(r));
+  assert.equal(r.outcome, 'verified-blocked', JSON.stringify(r));
+  assert.equal(r.statistics.standard.replayed, 0);
+  assert.deepEqual(r.blockers.map(b => b.code), ['practice-editable-state-unresolved']);
 });
 
 test('score-only terminal prefix retains attempted evidence without checkout credit', async t => {
@@ -375,12 +381,10 @@ test('score-only terminal prefix retains attempted evidence without checkout cre
   envelope.state.matches[0].legs[0].visits[0].scores = [39, 1];
   const { request } = await stage(t, JSON.stringify(envelope));
   const projection = request.report.compatibility.find(c => c.kind === 'x01-aggregate');
-  const fact = projection.visits[0];
-  // Starting at 40, the first score leaves 1. Supply only the independently supported report facts.
-  projection.visits[0] = {
-    source: fact.source, observedDarts: 2,
+  assert.deepEqual(projection.visits[0], {
+    source: projection.visits[0].source, observedDarts: 2,
     eligibility: { creditedScore: false, dartCount: true, landings: false, legacyCheckout: false, doubleOut: false }
-  };
+  });
   const r = await verifyHistoricalStage(request);
   assert.equal(r.outcome, 'eligible-for-review', JSON.stringify(r));
   const x01 = r.statistics.x01;
@@ -395,4 +399,55 @@ test('verification detects a commit made during the reopened snapshot', async t 
     if (phase === 'reopen') writer.exec("UPDATE players SET name='changed after reopen' WHERE id='a'");
   } });
   assert.equal(result.reason, 'concurrent-write');
+});
+
+test('score-only terminal boundaries preserve a legal reported finish and reject a dart after zero', async t => {
+  for (const [scores, credited, finishes] of [[[38, 2], 40, 1], [[40, 0], 0, 0]]) {
+    const envelope = JSON.parse(inputs.v1);
+    envelope.state.matches[0].legs[0].visits[0].scores = scores;
+    const { request } = await stage(t, JSON.stringify(envelope));
+    const r = await verifyHistoricalStage(request);
+    assert.equal(r.outcome, 'eligible-for-review', JSON.stringify(r));
+    const x = r.statistics.x01;
+    assert.deepEqual([x.creditedPoints, x.legacyFinishes, x.modernFinishes, x.attemptedPoints, x.knownDarts, x.landings],
+      [credited, finishes, 0, 40, 2, 0]);
+  }
+});
+
+test('exact typed-token boundary and its first excess both block a dependent Manual workspace', async t => {
+  const play = JSON.parse(inputs.manualCheckout);
+  for (const tail of ['aa', 'aaa']) {
+    const id = 'a'.repeat(10922) + tail;
+    const source = JSON.stringify(play, (_key, value) => value === 'a' ? id : value)
+      .replaceAll('"a":', '"' + id + '":');
+    const match = '{"id":"' + '\\u0061'.repeat(10922) + tail + '","name":null}';
+    const duplicate = source.replace('"players":[', '"players":[' + match + ',');
+    const { request } = await stage(t, duplicate);
+    const r = await verifyHistoricalStage(request);
+    assert.equal(r.outcome, 'verified-blocked', JSON.stringify(r));
+    assert.deepEqual(r.blockers.map(b => b.code), ['x01-editable-state-unresolved']);
+    assert.equal(r.counts.players, 1);
+    assert.equal(r.counts.x01_workspace, 0);
+  }
+});
+
+test('v3 refuses to resume a sealed v2 reservation before changing stage bytes', async t => {
+  const { file, request } = await stage(t, null);
+  const db = file.open().native;
+  const guard = db.prepare("SELECT sql FROM sqlite_schema WHERE name='historical_stage_guard_progress'").get().sql;
+  db.exec('DROP TRIGGER historical_stage_guard_progress; UPDATE historical_stage_progress SET mapping=2, importer=2; ' + guard);
+  const previous = db.prepare('SELECT * FROM historical_stage_progress').get();
+  const before = sha().update(readFileSync(file.path)).digest('hex');
+  const importer = createHistoricalStagingOwner({ open: async () => file.open(), createSha256: sha, preflight() {}, yieldBetweenBatches: async () => {} });
+  await assert.rejects(importer.stage(async () => null, { archiveId: identity.archiveId, fenceEpoch: identity.sourceFenceEpoch }),
+    /Historical staging reservation mismatch/);
+  assert.deepEqual(db.prepare('SELECT * FROM historical_stage_progress').get(), previous);
+  assert.equal(sha().update(readFileSync(file.path)).digest('hex'), before);
+  assert.equal((await verifyHistoricalStage(request)).reason, 'reservation-identity');
+  const historical = { ...request, expected: { ...request.expected, mappingVersion: 2, importerVersion: 2 },
+    report: { ...request.report, mappingVersion: 2, importerVersion: 2 } };
+  const verifiedV2 = await verifyHistoricalStage(historical);
+  assert.equal(verifiedV2.outcome, 'eligible-for-review');
+  assert.equal(verifiedV2.manifestDigest, '3d6f9eac5276a3232a22d53356c44f31f370e0d62e5299382e19f10f4c6be854');
+  assert.equal((await verifyHistoricalStage({ ...historical, expected: { ...historical.expected, importerVersion: 3 } })).reason, 'expected-version');
 });

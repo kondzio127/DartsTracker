@@ -376,6 +376,22 @@ test('unsupported and oversized Standard spellings still compete for an attempt 
   assert.deepEqual(r.blockers.map(b => b.code), ['practice-editable-state-unresolved']);
 });
 
+test('wide Standard ordinal lexemes distinguish exact collisions from rounded lookalikes', async t => {
+  const zeros = '0'.repeat(160000);
+  const cases = [
+    ['0.' + zeros + '1e160001', 0],
+    ['1.' + zeros + '1', 1],
+  ];
+  for (const [ordinal, replayed] of cases) {
+    const value = inputs.practiceV2.replace('"ordinal":3', '"ordinal":' + ordinal);
+    const { request } = await stage(t, value);
+    const r = await verifyHistoricalStage(request);
+    assert.equal(r.outcome, 'verified-blocked', JSON.stringify(r));
+    assert.equal(r.statistics.standard.replayed, replayed);
+    assert.equal(r.counts.practice_workspace, 0);
+  }
+});
+
 test('score-only terminal prefix retains attempted evidence without checkout credit', async t => {
   const envelope = JSON.parse(inputs.v1);
   envelope.state.matches[0].legs[0].visits[0].scores = [39, 1];
@@ -411,6 +427,21 @@ test('score-only terminal boundaries preserve a legal reported finish and reject
     const x = r.statistics.x01;
     assert.deepEqual([x.creditedPoints, x.legacyFinishes, x.modernFinishes, x.attemptedPoints, x.knownDarts, x.landings],
       [credited, finishes, 0, 40, 2, 0]);
+  }
+});
+
+test('score-only bust evidence distinguishes a terminal last dart from an earlier overshoot', async t => {
+  for (const [scores, creditedVisits] of [[[38, 3], 1], [[42, 1], 0]]) {
+    const envelope = JSON.parse(inputs.v1);
+    const visit = envelope.state.matches[0].legs[0].visits[0];
+    const attempted = scores[0] + scores[1];
+    Object.assign(visit, { scores, totalScore: attempted, remainingBefore: 40, remainingAfter: 40, isBust: true, isCheckout: false });
+    const { request } = await stage(t, JSON.stringify(envelope));
+    const result = await verifyHistoricalStage(request);
+    assert.equal(result.outcome, 'eligible-for-review', JSON.stringify(result));
+    const x01 = result.statistics.x01;
+    assert.deepEqual([x01.creditedVisits, x01.creditedPoints, x01.attemptedPoints, x01.knownDarts, x01.landings, x01.legacyFinishes],
+      [creditedVisits, 0, attempted, 2, 0, 0]);
   }
 });
 

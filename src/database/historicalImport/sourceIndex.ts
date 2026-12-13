@@ -221,7 +221,9 @@ function parseInteger(token: string): number | undefined {
     const [, negative, integer, fraction = '', exponent = '0'] = match;
     const digits = (integer + fraction).replace(/^0+/, '');
     if (!digits) return negative ? -0 : 0;
-    const significand = digits.replace(/0+$/, '');
+    // Start at a nonzero digit so an interior zero run cannot be scanned from every offset.
+    const lastNonzero = /[1-9]0*$/.exec(digits)!.index;
+    const significand = digits.slice(0, lastNonzero + 1);
     const exponentDigits = exponent.replace(/^[+-]?0*/, '');
     // A larger exponent cannot cancel the decimal scale of an interpretation-bounded token.
     if (exponentDigits.length > String(interpretationLimit).length) return;

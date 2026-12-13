@@ -27,7 +27,9 @@ function decimalInteger(token: string): number | undefined {
     const fraction = m[3] ?? '';
     const digits = (m[2] + fraction).replace(/^0+/, '');
     if (!digits.length) return m[1] ? -0 : 0;
-    const significant = digits.replace(/0+$/, '');
+    let end = digits.length;
+    while (digits[end - 1] === '0') end--;
+    const significant = digits.slice(0, end);
     const power = Number(m[4] ?? '0') - fraction.length + (digits.length - significant.length);
     if (power < 0 || power + significant.length > 16) return;
     const value = Number(m[1] + significant + '0'.repeat(power));

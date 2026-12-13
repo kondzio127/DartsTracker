@@ -119,14 +119,18 @@ export function classic(ledger: Ledger, state: EvidenceNode) {
     for (const n of stack) ledger.item(n, 'classic-frame', 'compatibility');
     let link: ReturnType<typeof historyResult> | undefined;
     let workspaceId: string | undefined;
+    const validStack = !state.members?.has('aroundTheClockUndoStack') || member(state, 'aroundTheClockUndoStack')?.kind === 'array';
+    const validWinner = !state.members?.has('aroundTheClockWinnerPlayerId') || idValue(winner);
     const present = actors.length || sn?.children.length || state.members?.has('aroundTheClockStartedAt') ||
         state.members?.has('aroundTheClockWinnerPlayerId') || stack.length || (index ?? 0) !== 0 || (slot ?? 0) !== 0 ||
-        ['aroundTheClockPlayerIds', 'aroundTheClockStatesByPlayer', 'aroundTheClockUndoStack'].some((k, i) => state.members?.has(k) &&
-            member(state, k)?.kind !== (i === 1 ? 'object' : 'array'));
+        (state.members?.has('aroundTheClockPlayerIds') && root?.kind !== 'array') ||
+        (state.members?.has('aroundTheClockStatesByPlayer') && sn?.kind !== 'object') || !validStack ||
+        (state.members?.has('aroundTheClockCurrentPlayerIndex') && !integer(index, 0, 3)) ||
+        (state.members?.has('aroundTheClockDartInTurn') && !integer(slot, 0, 2));
     if (present) {
         const states = ledger.roster(actors) ? checkpoint(ledger, sn, actors) : undefined;
         const anchor = root ?? sn ?? state;
-        const good = states && ledger.roster(actors) && typeof start === 'string' && Number.isFinite(Date.parse(start)) &&
+        const good = validStack && validWinner && states && ledger.roster(actors) && typeof start === 'string' && Number.isFinite(Date.parse(start)) &&
             integer(index, 0, actors.length - 1) && integer(slot, 0, 2) && (winner === undefined || actors[index] === winner) &&
             states.every((s, i) => s.isFinished === (actors[i] === winner)) && cursor(states, index, slot, winner !== undefined);
         if (good && root) {

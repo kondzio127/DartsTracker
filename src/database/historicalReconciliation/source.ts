@@ -175,5 +175,8 @@ export function member(node: Occurrence | undefined, name: string) {
 export function scalar(text: string, node: Occurrence | undefined): string | number | boolean | null | undefined {
     if (!node || node.end - node.start > 65536 || node.kind === 'array' || node.kind === 'object') return;
     const token = text.slice(node.start, node.end);
-    return node.kind === 'number' ? integral(token) : JSON.parse(token);
+    if (node.kind !== 'number') return JSON.parse(token);
+    const value = integral(token);
+    // The archived lexeme retains its sign. SQL integer evidence represents either zero as 0.
+    return value === 0 ? 0 : value;
 }

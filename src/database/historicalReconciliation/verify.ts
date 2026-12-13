@@ -4,7 +4,7 @@ import { createApplicationReads } from '../applicationReads';
 import { undoLastDart } from '../../engine/x01';
 import type { RepositoryDatabase } from '../repositories/commandProtocol';
 import type { TransactionRequest } from '../databaseOwner';
-import { archive, createVerificationOwner, digestRows, inspectSchema, length64, Refusal, requireProof, seal, validateIdentity, type Identity } from './snapshot';
+import { archive, createVerificationOwner, digestRows, inspectSchema, length64, readOwnedSnapshot, Refusal, requireProof, seal, validateIdentity, type Identity } from './snapshot';
 export { createVerificationOwner };
 import { Ledger, equal, fits, idValue, integer, list, origin, type EvidenceNode } from './evidence';
 import { reconstruct, member, SourceFailure } from './source';
@@ -222,16 +222,16 @@ export async function verifyHistoricalStage(request: VerificationRequest) {
     const established: Established = {};
     let expected: Identity | undefined;
     try {
-        validateIdentity(request.expected);
         const { archiveId, sourceKey, sourceFenceEpoch, authorityEpoch, reconciliationId, sourceDigest, stageDigest,
             schemaVersion, codecVersion, mappingVersion, importerVersion, framingVersion } = request.expected;
         expected = {
             archiveId, sourceKey, sourceFenceEpoch, authorityEpoch, reconciliationId, sourceDigest, stageDigest,
             schemaVersion, codecVersion, mappingVersion, importerVersion, framingVersion
         };
+        validateIdentity(expected);
         const input = { ...request, expected };
         let first: Awaited<ReturnType<typeof inspect>> | undefined;
-        const result = await request.owner.read(expected.authorityEpoch, async (db, reopen) => {
+        const result = await readOwnedSnapshot(request.owner, expected.authorityEpoch, async (db, reopen) => {
             const result = await inspect(db, input, reopen, established);
             if (reopen) requireProof(equal(first, result), 'reopen-mismatch'); else first = result;
             return result;

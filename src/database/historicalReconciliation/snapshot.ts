@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { createHash } from 'node:crypto';
 import { openSync, closeSync, fstatSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { migrations } from '../migrations';
 
@@ -195,10 +196,15 @@ export function seal(db: DatabaseSync, id: Identity, source: string, stage: stri
     requireProof(r.cursor === cursor, 'final-cursor');
 }
 
-function version(db: DatabaseSync) { return db.prepare('PRAGMA data_version').get()?.data_version; }
+function version(db: DatabaseSync) {
+    const value = db.prepare('PRAGMA data_version').get()?.data_version;
+    requireProof(typeof value === 'number' && Number.isSafeInteger(value), 'data-version');
+    return value;
+}
 /** Caller owns a quiescent desktop path. A second connection witnesses intervening commits across reopen. */
 async function readSnapshot<T>(path: string, reserved: { dev: bigint; ino: bigint }, read: (db: DatabaseSync, reopen: boolean) => Promise<T>,
-    signal?: AbortSignal) {
+    checkOwner: () => void) {
+    checkOwner();
     const fd = openSync(path, 'r');
     try {
         const identity = fstatSync(fd, { bigint: true });
@@ -213,13 +219,14 @@ async function readSnapshot<T>(path: string, reserved: { dev: bigint; ino: bigin
         try {
             const before = version(witness);
             for (const reopen of [false, true]) {
+                checkOwner();
                 sameFile();
                 const db = open();
                 try {
                     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
                     const result = await read(db, reopen);
                     db.exec('ROLLBACK');
-                    requireProof(!signal?.aborted, 'interrupted');
+                    checkOwner();
                     requireProof(before === version(witness), 'concurrent-write');
                     sameFile();
                     if (reopen) return result;
@@ -230,18 +237,36 @@ async function readSnapshot<T>(path: string, reserved: { dev: bigint; ino: bigin
     } finally { closeSync(fd); }
 }
 
+type SnapshotReader = <T>(epoch: string, inspect: (db: DatabaseSync, reopen: boolean) => Promise<T>, signal?: AbortSignal) => Promise<T>;
+const snapshotReaders = new WeakMap<ReturnType<typeof createVerificationOwner>, SnapshotReader>();
+
+export function readOwnedSnapshot<T>(owner: ReturnType<typeof createVerificationOwner>, epoch: string,
+    inspect: (db: DatabaseSync, reopen: boolean) => Promise<T>, signal?: AbortSignal) {
+    const read = snapshotReaders.get(owner);
+    requireProof(read, 'owner-invalid');
+    return read(epoch, inspect, signal);
+}
+
 /** Construct under the harness's exclusive file reservation, with its separately held epoch. */
 export function createVerificationOwner(path: string, authorityEpoch: string) {
+    path = resolve(path);
     const reserved = statSync(path, { bigint: true });
+    requireProof(reserved.isFile() && reserved.ino !== 0n, 'file-identity');
     requireProof(/^[a-f0-9]{32}$/.test(authorityEpoch) && authorityEpoch.length === 32, 'owner-epoch');
     let busy = false;
-    return Object.freeze({
-        async read<T>(expectedEpoch: string, inspect: (db: DatabaseSync, reopen: boolean) => Promise<T>, signal?: AbortSignal) {
-            requireProof(!busy, 'owner-busy');
-            requireProof(expectedEpoch === authorityEpoch, 'owner-epoch');
-            busy = true;
-            try { return await readSnapshot(path, reserved, inspect, signal); }
-            finally { busy = false; }
-        },
+    let disposed = false;
+    const owner = Object.freeze({ dispose() { disposed = true; } });
+    snapshotReaders.set(owner, async (expectedEpoch, inspect, signal) => {
+        const check = () => {
+            requireProof(!disposed, 'owner-disposed');
+            requireProof(!signal?.aborted, 'interrupted');
+        };
+        check();
+        requireProof(!busy, 'owner-busy');
+        requireProof(expectedEpoch === authorityEpoch, 'owner-epoch');
+        busy = true;
+        try { return await readSnapshot(path, reserved, inspect, check); }
+        finally { busy = false; }
     });
+    return owner;
 }

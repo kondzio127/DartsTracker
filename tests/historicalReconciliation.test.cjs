@@ -306,3 +306,93 @@ test('oversized composite bindings keep the affected player in compatibility whi
   assert.equal(r.counts.players, 1);
   assert.equal(r.compatibility.length, 1);
 });
+
+test('reconciliation blocks malformed Classic workspace indicators and still verifies the sealed snapshot', async t => {
+  const samples = [
+    ['cursor without a roster', { version: 4, state: { aroundTheClockCurrentPlayerIndex: null } }],
+    ['malformed Undo of a saved workspace', JSON.parse(inputs.classic25)],
+    ['malformed winner of a saved workspace', JSON.parse(inputs.classic25)]
+  ];
+  samples[1][1].state.aroundTheClockUndoStack = null;
+  samples[2][1].state.aroundTheClockWinnerPlayerId = '\\'.repeat(32768);
+  for (const [name, value] of samples) {
+    const { request } = await stage(t, JSON.stringify(value));
+    const r = await verifyHistoricalStage(request);
+    assert.equal(r.outcome, 'verified-blocked', name + ' ' + JSON.stringify(r));
+    assert.deepEqual(r.blockers.map(b => b.code), ['classic-editable-state-unresolved'], name);
+    assert.equal(r.counts.classic_workspace, 0, name);
+  }
+});
+
+test('signed-zero score is exact source evidence and restores as SQLite integer zero', async t => {
+  const value = inputs.manualCheckout.replace('"scoresByPlayer":{"a":0,', '"scoresByPlayer":{"a":-0,');
+  assert.notEqual(value, inputs.manualCheckout);
+  const { request } = await stage(t, value);
+  const r = await verifyHistoricalStage(request);
+  assert.equal(r.outcome, 'eligible-for-review', JSON.stringify(r));
+  assert.equal(r.counts.x01_workspace, 1);
+  assert.equal(r.sourceDigest, sourceDigest(value));
+});
+
+test('verification requires a genuine owner and releases it after interrupted or failed reads', async t => {
+  const { request } = await stage(t, inputs.mixed);
+  const fakeOwner = { read: async () => ({ outcome: 'eligible-for-review' }) };
+  assert.equal((await verifyHistoricalStage({ ...request, owner: fakeOwner })).reason, 'owner-invalid');
+  const pending = verifyHistoricalStage(request);
+  assert.equal((await verifyHistoricalStage(request)).reason, 'owner-busy');
+  assert.equal((await pending).outcome, 'eligible-for-review');
+
+  const controller = new AbortController();
+  controller.abort();
+  const interrupted = await verifyHistoricalStage({ ...request, signal: controller.signal, checkpoint: () => assert.fail() });
+  assert.equal(interrupted.reason, 'interrupted');
+  const failed = await verifyHistoricalStage({ ...request, checkpoint(phase) {
+    if (phase === 'reopen') throw new Error('synthetic observer failure');
+  } });
+  assert.equal(failed.reason, 'read-failure');
+  assert.equal((await verifyHistoricalStage(request)).outcome, 'eligible-for-review');
+
+  const revoked = await verifyHistoricalStage({ ...request, checkpoint(phase) {
+    if (phase === 'reopen') request.owner.dispose();
+  } });
+  assert.equal(revoked.reason, 'owner-disposed');
+  assert.equal((await verifyHistoricalStage(request)).reason, 'owner-disposed');
+});
+
+test('unsupported and oversized Standard spellings still compete for an attempt ordinal', async t => {
+  const overlongOne = '1e+' + '0'.repeat(65536);
+  const value = inputs.practiceV2.replace('"ordinal":3', '"ordinal":' + overlongOne);
+  assert.notEqual(value, inputs.practiceV2);
+  const { request } = await stage(t, value);
+  const prefix = request.report.compatibility.find(c => c.kind === 'standard-replay-prefix');
+  assert.equal(prefix.coverage.classified, 1);
+  const r = await verifyHistoricalStage(request);
+  assert.equal(r.reason, 'unexpected-row-historical_item', JSON.stringify(r));
+});
+
+test('score-only terminal prefix retains attempted evidence without checkout credit', async t => {
+  const envelope = JSON.parse(inputs.v1);
+  envelope.state.matches[0].legs[0].visits[0].scores = [39, 1];
+  const { request } = await stage(t, JSON.stringify(envelope));
+  const projection = request.report.compatibility.find(c => c.kind === 'x01-aggregate');
+  const fact = projection.visits[0];
+  // Starting at 40, the first score leaves 1. Supply only the independently supported report facts.
+  projection.visits[0] = {
+    source: fact.source, observedDarts: 2,
+    eligibility: { creditedScore: false, dartCount: true, landings: false, legacyCheckout: false, doubleOut: false }
+  };
+  const r = await verifyHistoricalStage(request);
+  assert.equal(r.outcome, 'eligible-for-review', JSON.stringify(r));
+  const x01 = r.statistics.x01;
+  assert.deepEqual([x01.creditedPoints, x01.legacyFinishes, x01.attemptedPoints, x01.knownDarts, x01.landings], [0, 0, 40, 2, 0]);
+  assert.equal(r.eligibility.threeDartAverage, null);
+});
+
+test('verification detects a commit made during the reopened snapshot', async t => {
+  const { file, request } = await stage(t, inputs.mixed);
+  const writer = file.open().native;
+  const result = await verifyHistoricalStage({ ...request, checkpoint(phase) {
+    if (phase === 'reopen') writer.exec("UPDATE players SET name='changed after reopen' WHERE id='a'");
+  } });
+  assert.equal(result.reason, 'concurrent-write');
+});

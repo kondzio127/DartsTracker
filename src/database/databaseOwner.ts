@@ -74,10 +74,22 @@ export interface DatabaseConnection {
 
 export const BUSY_TIMEOUT_MS = 3000;
 
+export interface FreshCommit {
+    readonly commandId: string;
+    readonly content: string;
+    readonly expectedRevision: number;
+}
+
+export interface FreshCommitEvidence {
+    arm(command: FreshCommit): Promise<void>;
+    confirm(command: FreshCommit): Promise<void>;
+}
+
 interface FreshOwnership {
     /** Validate an existing file before configuration, or return the authorized new epoch. */
     checkOpen(db: DatabaseConnection, version: number): Promise<string | undefined>;
     checkCurrent(): Promise<void>;
+    evidence?: FreshCommitEvidence;
 }
 
 /** One owner per file. No connection or transaction-control methods escape this closure. */
@@ -244,12 +256,13 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         });
     }
 
-    function commitImportedCommand(expected: ReceiptContinuity, requests: readonly GuardedRunRequest[]) {
+    function commitImportedCommand(expected: ReceiptContinuity, requests: readonly GuardedRunRequest[], command?: FreshCommit) {
         const [lease, ...statements] = Array.from(requests, request => snapshotRequest(request, true));
         if (lease?.expectedChanges !== 1) throw new TypeError('An imported command requires a one-row lease guard');
         return enqueue(async () => {
             const db = await connection();
             let committed: ReceiptContinuity | undefined;
+            let evidenceStarted = false;
             try {
                 // A concurrent writer can no longer modify the database between the continuity check and the commit.
                 await runTransaction(db, async () => {
@@ -260,9 +273,18 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     for (const [index, statement] of statements.entries()) await execute(db, statement, index + 1);
                     if (fresh) await fresh.checkCurrent();
                     committed = await continuity(db);
+                    if (fresh?.evidence) {
+                        if (!command) throw new Error('Fresh command has no revision evidence');
+                        evidenceStarted = true;
+                        await fresh.evidence.arm(command);
+                        await fresh.checkCurrent();
+                    }
                 }, 'immediate');
+                if (fresh?.evidence && command) await fresh.evidence.confirm(command);
             } catch (error) {
-                await handleTransactionError(db, error);
+                const failure = evidenceStarted && !(error instanceof TransactionOutcomeUnknownError)
+                    ? new TransactionOutcomeUnknownError('commit', error) : error;
+                await handleTransactionError(db, failure);
             }
             if (!committed) throw new Error('SQLite command returned no continuity evidence');
             return committed;

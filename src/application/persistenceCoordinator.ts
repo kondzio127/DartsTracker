@@ -42,7 +42,8 @@ export type CoordinatorResult =
     | { status: 'committed'; acknowledgement: Acknowledgement; firstAcknowledgement: boolean; cleanupPending: boolean };
 
 export type InputLease = Readonly<{ domain: CommandDomain }>;
-type Body<T> = T extends { commandId: string; expectedRevision: number } ? Omit<T, 'commandId' | 'expectedRevision'> : never;
+export type CommandBody<T> = T extends { commandId: string; expectedRevision: number }
+    ? Omit<T, 'commandId' | 'expectedRevision'> : never;
 
 export interface Publication {
     /** Highest observed revision. Individual slices can still be older. */
@@ -310,7 +311,7 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
 
     return {
         prepare<D extends CommandDomain>(domain: D, expectedRevision: number,
-            build: (meta: { id(): string; now: string }) => Body<CommandMap[D]>): { domain: D; command: CommandMap[D] } {
+            build: (meta: { id(): string; now: string }) => CommandBody<CommandMap[D]>): { domain: D; command: CommandMap[D] } {
             const commandId = metadata.id();
             const now = metadata.now();
             const fields = build({ id: () => metadata.id(), now });

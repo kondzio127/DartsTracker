@@ -179,7 +179,8 @@ export function createCommandAuthority(database: RepositoryDatabase, scope: Auth
         ];
         try {
             if (plannedAt && database.commitImportedCommand) {
-                const continuity = await database.commitImportedCommand(plannedAt, requests);
+                const continuity = await database.commitImportedCommand(plannedAt, requests,
+                    context.kind === 'fresh' ? command : undefined);
                 if (ticket === generation) verified = { revision: command.expectedRevision + 1, continuity };
             } else {
                 await database.transaction(requests);

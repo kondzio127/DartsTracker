@@ -30,6 +30,7 @@
     "src/application/x01Operations.ts",
     "src/store/gameStore.ts",
     "src/database/**/*.ts",
+    "native-harness/scoring.ts",
     "tests/databaseTypes.ts"
   ]
 }

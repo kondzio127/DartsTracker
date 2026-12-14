@@ -1,0 +1,84 @@
+# Native SQLite harness independent review · Milestone 2.6b.4
+
+The focused review is complete. Android execution is blocked by the missing local Android toolchain and the absence of a verified ADB target. The next run needs JDK 17, the SDK packages below, an authorized device or emulator, and an approved identifier for the disposable debug host. No APK or iOS app was compiled or installed. Device identity, OS version, SQLite runtime version, scenario outcomes and timings remain pending.
+
+| Checkpoint | Identity |
+| --- | --- |
+| Reviewed implementation | `22a97a3de28a2be944ab4fd18b160d90d438f261` on `feat/milestone-2.6b.3` |
+| Approved desktop ancestor | `7ce1dcf45a979a76f121ebcb2a57406f9898abed` on `review/milestone-2.6b.2` |
+| Persistent local review | `review/milestone-2.6b.4` at `build/review-worktrees/milestone-2.6b.4` |
+
+## Source review
+
+| Area | Finding |
+| --- | --- |
+| Ownership and termination | Android retains a `FileChannel.tryLock()` lock and iOS retains a nonblocking exclusive `flock` on a stable app-private file. Process-wide registries reject a second local owner and keep ownership across bridge reloads. Revocation rejects subsequent lease operations while retaining the OS lock. The adapter releases only after SQLite close is confirmed. An unresolved close keeps the lease held. Process exit should release the kernel lock while preserving the enrollment witness. A crash after creating the witness and before installing the record leaves the scenario locked for inspection. |
+| Competing writers and revocation | The queue serializes commands, and gameplay commits use `BEGIN IMMEDIATE`, verify continuity and recheck ownership after arming the external record. The fence assumes cooperating processes. The launcher rejects the second owner through the process-local registry, so this button alone cannot exercise kernel lock contention. The current revocation control is serialized with the launcher operation. Cross-process contention and revocation close to commit remain native verification gates. |
+| Existing database and sidecars | The adapter checks regular single-link main, WAL and SHM entries, rejects observable incompatible sidecar layouts, and checks the nonempty WAL header. It probes in SQLite read-only mode, or immutable read-only mode when the WAL is absent under the lease. It proves schema, epoch, integrity and revision before requesting an existing-only writer, compares the main/WAL identity stamps across the probe and repeats database validation on the writer. A WAL probe can touch the transient SHM index. The stamps are continuity checks under the lease. They do not authenticate arbitrary file edits or defeat a writer that bypasses the fence. |
+| Independent revision evidence | A separately synced installation record binds the logical path, epoch and revision. Record updates sync a temporary file, rename it and sync the parent directory. Gameplay records exact intent before SQLite COMMIT, and advances the external floor before seal or cleanup. Reopen accepts an armed next revision only with the matching pending BLOB and unacknowledged canonical receipt. An armed old revision is ambiguous and stays locked. A coherent same-epoch database rollback is refused while the evidence is intact. Rolling back the database and all its local evidence together remains outside this guarantee. |
+| Connection and isolation | The prepared host patches Expo SQLite to use explicit open flags with no create flag on the existing paths. The bridge uses dedicated connections and explicit SQL transaction boundaries. On Android, fixtures live in `noBackupFilesDir/darts-sqlite-harness-v1`. On iOS, they live in the backup-excluded synthetic Application Support directory. The launcher requires a development build and the patched capability marker. A separate approved package or bundle identifier adds app-sandbox isolation. Production startup and gameplay still use AsyncStorage. |
+
+This review adds the execution handoff and leaves runtime code as reviewed. The existing controls cover foreground recovery when the launcher is idle. They skip the automatic recovery call if the foreground event arrives during an action, so record that case separately and use **Read recovery** to inspect the settled result. A paired restore and device-transfer policy, availability after unprovable intent, and process-death durability remain open before gameplay integration.
+
+## Windows environment · 14 December 2026
+
+| Check | Observed |
+| --- | --- |
+| Host and space | AMD64, Windows build 26300, with 702.35 GiB free on `C:`. |
+| Android Studio and SDK | Studio was absent from standard locations and installed-app entries checked. The default SDK, common alternate roots and AVD directory were absent. `ANDROID_HOME` and `ANDROID_SDK_ROOT` were unset. API platform, Build-Tools, Platform-Tools, command-line tools, NDK, CMake and emulator packages were unavailable from the checked SDK locations. |
+| JDK and Gradle | `java`, `javac` and `gradle` did not resolve, `JAVA_HOME` was unset, and the default user Gradle cache was absent. Node 22.17.0 was available. Expo prebuild supplies the Gradle wrapper in the disposable host. |
+| ADB and targets | `adb`, `emulator` and `sdkmanager` did not resolve. PATH had no Android, JDK or Gradle entries. With ADB unavailable, attached or authorized Android targets could not be enumerated. |
+| Virtualization | The Intel Core Ultra 7 165H supports VT-x and EPT. Windows blocked the system and firmware status queries. WHPX and emulator acceleration remain unverified. A USB device avoids this dependency. [Intel processor specifications](https://www.intel.com/content/www/us/en/products/sku/236851/intel-core-ultra-7-processor-165h-24m-cache-up-to-5-00-ghz/specifications.html) · [Android Emulator acceleration](https://developer.android.com/studio/run/emulator-acceleration) |
+
+No installation, machine configuration, native build, signing change or application identifier change was made.
+
+### Local Android setup
+
+1. Install Android Studio with API 37 support and a JDK 17. In SDK Manager install **Android SDK Platform 37**, **Build-Tools 37.0.0**, **Platform-Tools**, **Command-line Tools (latest)**, **NDK (Side by side) 27.1.12297006**, and **CMake 3.22.1**. Accept the SDK package licences. These requirements use the locked Expo 58.1.1, React Native 0.88.1 and expo-sqlite 58.0.18. The generated host targets API 36 with minimum API 24. The installed React Native catalog pins AGP 9.2.1, the Expo template uses Gradle 9.4.1, and the Expo root plugin identifies CMake 3.22.1 as the default. The SQLite patch needs the native C++ source build. [Expo SDK 58 matrix](https://docs.expo.dev/versions/v58.0.0/) · [SDK 58 Gradle wrapper](https://raw.githubusercontent.com/expo/expo/sdk-58/templates/expo-template-bare-minimum/android/gradle/wrapper/gradle-wrapper.properties) · [AGP requirements](https://developer.android.com/build/releases/agp-9-2-0-release-notes) · [NDK and CMake](https://developer.android.com/studio/projects/install-ndk)
+2. In a new PowerShell session set `ANDROID_HOME` to the SDK directory shown in Studio, usually `$env:LOCALAPPDATA\Android\Sdk`, and `JAVA_HOME` to the JDK 17 directory. Prepend the JDK's `bin`, the SDK's `platform-tools` and `cmdline-tools\latest\bin` to that session's PATH. Verify with `java -version`, `javac -version`, `sdkmanager.bat --list_installed` and `adb version`. For USB, enable USB debugging, accept the computer's RSA prompt and install the OEM Windows driver if needed. For an emulator, add **Android Emulator** and an **API 37 x86_64** system image, verify `emulator -accel-check`, and start the AVD in Device Manager. Use WHPX if emulator setup requires an approved Windows change. Confirm the selected target appears as `device` in `adb devices -l`. [SDK environment variables](https://developer.android.com/tools/variables) · [ADB setup](https://developer.android.com/tools/adb) · [WHPX setup](https://developer.android.com/studio/run/emulator-acceleration)
+3. From the review worktree, choose a short writable path on `C:` with a basename beginning `darts-native-harness-host`. Create the disposable checkout and prepare it before prebuild. Set `expo.android.package` in **only** that checkout's `app.json` to an approved identifier distinct from gameplay installations. Verify the resolved package before installing. [Expo local builds](https://docs.expo.dev/guides/local-app-development/)
+
+   ```powershell
+   git worktree add --detach $dartsHarnessHost HEAD
+   Set-Location -LiteralPath $dartsHarnessHost
+   npm.cmd ci
+   node native-harness/prepare.cjs --isolated-host
+   # Set the approved harness package in this host's app.json before continuing.
+   npx.cmd expo config --type public
+   npx.cmd expo prebuild --platform android --no-install
+   .\android\gradlew.bat --version
+   npx.cmd expo run:android --device --variant debug
+   ```
+
+4. Keep Metro running for the debug app. Run **Probe SQLite bridge** before enrolling a scenario. Check SQLite version, foreign keys, Unicode and BLOB round trips, affected-row counts, transaction state, rollback and close. Log the selected ADB target, model, Android release and API from `adb shell getprop`, debug variant, package ID, SQLite version, scenario and phase, observed revision and result, and the launcher timings for open, save and foreground recovery.
+
+### Android scenario evidence to collect
+
+Use a new synthetic scenario name for each destructive fixture and interruption phase. Verify reopen with **Open existing**.
+
+| Scenario | Expected observation |
+| --- | --- |
+| Fresh and restart | Enroll, save once, close, restart and reopen at revision 1. Also exercise holds at `provision` and `initialization`. An incomplete reservation refuses reopen. A complete schema can establish at revision 0. |
+| Established restore | At a known saved revision, close, take **snapshot**, apply **restore** at the same external revision and reopen. Verify the previously saved state. A later rollback case deliberately advances the floor before restoring. |
+| Refusals | On separate closed fixtures apply `missing`, `corrupt`, `mismatch`, `sidecar` and `record-missing`. Reopen must refuse. |
+| Contention and revocation | While open, **Attempt second owner** must report busy. Separately exercise the same platform lock from a second process sharing the synthetic namespace and record busy before owner exit and acquisition after exit. Revoke at `prepare`, verify the old owner cannot dispatch the mutation, then close and explicitly recover the pending command. |
+| Pending plus process death | Hold at `prepare`, terminate the live process, relaunch and retry the recorded command once. Verify exactly one mutation. Hold at `intent` in a separate scenario. If SQLite stays at the old revision, reopening must keep writes locked. |
+| Lost acknowledgement | Hold at `gameplay` and terminate before the floor update. Reopen must prove the exact receipt and settle one committed revision. Separately use **Lose completion response** at `gameplay` and `floor` to exercise the injected error. |
+| Seal and cleanup | Terminate at the durable `seal` and `cleanup` messages in separate runs. Verify repeated recovery keeps the same revision and leaves no duplicate mutation. |
+| Same-epoch rollback | Snapshot revision 0, advance to revision 1, close, restore the old database only, and verify refusal with the independent floor still at 1. |
+| Foreground and background | Background and foreground an open idle owner, record recovery time and verify the revision. Repeat around a dispatched command and inspect the settled state. |
+| Scoring restoration | Run **Run scoring checks**, then reopen after restart and use **Verify restored scoring**. Check the X01 Manual checkout's 40-point visit, the Classic frame after winning Undo, and the Standard review with 20 attempts. |
+
+For direct process-death evidence, wait for the durable hold message and capture `adb shell pidof <approved-harness-package>`. Where the debug device allows it, use `adb shell run-as <approved-harness-package> kill -9 <recorded-pid>`. Confirm that PID exits and relaunch into a new PID. Record `adb shell am force-stop <approved-harness-package>` separately as a forced application stop. **Lose completion response** keeps the process alive and injects an error. Each method has a different scope, and none supplies power-loss evidence. [ADB shell commands](https://developer.android.com/tools/adb)
+
+## iOS gate
+
+Use a Mac with a macOS version supported by Xcode 26.4 or newer, Xcode command-line tools, CocoaPods and an installed iOS Simulator runtime. Prepare the same isolated host on macOS, set an approved `expo.ios.bundleIdentifier` in that checkout, and build using `EXPO_USE_PRECOMPILED_MODULES=0 npx expo run:ios --device` so the patched SQLite pod builds from source. For a physical device, use iOS 16.4 or newer, pair and trust it, enable Developer Mode and configure the authorized Xcode signing team and provisioning for the harness ID. An Apple Account can be used for local device testing under Xcode's personal-team rules where applicable. Signed device operation, lock and process restart behavior, storage and backup behavior, and the recovery matrix remain required for iOS gameplay or release approval. [Expo SDK 58 matrix](https://docs.expo.dev/versions/v58.0.0/) · [Xcode compatibility](https://developer.apple.com/support/xcode/) · [Apple device and signing setup](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices) · [Developer Mode](https://docs.expo.dev/guides/ios-developer-mode/)
+
+## Regression and preservation evidence
+
+- Node 22.17.0 passed **61/61** focused tests from `freshGamePersistence.test.cjs` and `nativeFreshGameHarness.test.cjs`. They execute file-backed desktop SQLite with a simulated platform lease, evidence store and fault callbacks. The patch test checks the installed Expo source replacements. The prior milestone recorded 559/559 on Node 22.17.0 and 24.16.0, plus successful Android/iOS Metro bundling and Expo autolinking. Those checks are inherited. The review changes only documentation.
+- TypeScript test compilation, `tsc --noEmit`, ancestry and whitespace checks passed. Migrations 001–006, production entry files and root manifests match the approved desktop checkpoint. The retained web export matches its reported SHA-256 `0da35b8cf7e4205a3e0fae977d478b239684c693b6a5f3c58de961276a98b5b5`. Full suites and browser audits were outside this documentation-only pass.
+- All 12 retained database, report, WAL and SHM SHA-256 values matched by reading the original files. The primary checkout stayed at `618d3835219f21afa4c64035b7ab88a29e98d322` with only `src/navigation/RootNavigator.tsx` modified at SHA-256 `EC3B065D3808059398ED443E9393E8D627107D34AFA9A3235994CB811DE323DD`. Existing worktrees and recovery branches were preserved. [V1 and V2 hashes](historical-reconciliation-independent-review.md#evidence-at-the-review-checkpoint) · [V3 hashes](historical-importer-corrections.md#retained-mixed-v3-candidate)
+
+The smallest next task is to build the debug host on one authorized Android target and run the native bridge probe, then capture restart, process-death and rollback evidence using the existing scenarios. Production gameplay integration remains gated on the remaining Android and iOS runs, signed upgrade verification, and the restore policy.

@@ -37,8 +37,14 @@ private fun requireVacant(game: File) {
   check(listOf("", "-wal", "-shm", "-journal").all { stat(sidecar(game, it)) == null }) { "Harness database or sidecar already exists" }
 }
 private fun syncDir(dir: File) {
-  val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
-  try { Os.fsync(fd) } finally { Os.close(fd) }
+  val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+  val fd = Os.open(dir.absolutePath, flags, 0)
+  try {
+    check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) { "Expected a harness directory for sync" }
+    Os.fsync(fd)
+  } finally {
+    Os.close(fd)
+  }
 }
 private fun createDir(dir: File) {
   if (dir.isDirectory) return
@@ -91,7 +97,9 @@ class DartsHarnessOwnershipModule : Module() {
     AsyncFunction("acquire") { scenario: String, enroll: Boolean ->
       require(Regex("[a-z][a-z0-9-]{0,30}").matches(scenario))
       val context = checkNotNull(appContext.reactContext)
-      val root = File(context.noBackupFilesDir, namespace)
+      // Android can expose the app directory through a user-storage symlink.
+      // Resolve only that trusted prefix; SQLite still rejects symlinked fixture paths.
+      val root = File(context.noBackupFilesDir.canonicalFile, namespace)
       val game = File(File(root, scenario), "game.db")
       val owner = File(File(root, "owners"), scenario)
       val gate = File(owner, "writer.lock")

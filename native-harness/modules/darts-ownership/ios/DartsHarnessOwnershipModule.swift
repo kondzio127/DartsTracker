@@ -60,7 +60,7 @@ private func durableWrite(_ target: URL, _ data: Data) throws {
   let temporary = dir.appendingPathComponent(".darts-" + nonce())
   defer { try? FileManager.default.removeItem(at: temporary) }
   try data.write(to: temporary, options: .withoutOverwriting)
-  let fd = Darwin.open(temporary.path, O_RDONLY | O_CLOEXEC)
+  let fd = Darwin.open(temporary.path, O_RDWR | O_CLOEXEC)
   guard fd >= 0 else { throw failure("Cannot open harness record for sync") }
   defer { Darwin.close(fd) }
   guard fsync(fd) == 0, rename(temporary.path, target.path) == 0 else { throw failure("Cannot install harness record") }

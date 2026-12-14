@@ -63,7 +63,7 @@ private fun durableWrite(target: File, bytes: ByteArray) {
     temporary.delete()
   }
 }
-private fun withLease(token: String, operation: (Lease) -> Any?): Any? = synchronized(leases) {
+private fun <T> withLease(token: String, operation: (Lease) -> T): T = synchronized(leases) {
   val lease = checkNotNull(leases[token]) { "Native writer lease is missing" }
   check(lease.lock.isValid && !lease.revoked) { "Native writer lease is revoked" }
   operation(lease)

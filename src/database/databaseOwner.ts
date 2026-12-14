@@ -1,4 +1,4 @@
-import { migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
+import { freshGameMigrations, migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
 import type { AuthorityContext } from './repositories/authorityState';
 import { ReceiptContinuityChangedError, sameReceiptContinuity, scanEpochReceipts, type ReceiptContinuity } from './repositories/receiptEvidence';
 import { AffectedRowCountError, runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
@@ -77,7 +77,7 @@ export const BUSY_TIMEOUT_MS = 3000;
 interface FreshOwnership {
     /** Validate an existing file before configuration, or return the authorized new epoch. */
     checkOpen(db: DatabaseConnection, version: number): Promise<string | undefined>;
-    isCurrent(): boolean;
+    checkCurrent(): Promise<void>;
 }
 
 /** One owner per file. No connection or transaction-control methods escape this closure. */
@@ -100,6 +100,9 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
             initialization = (async () => {
                 // Never execute against a connection whose transaction state is unknown.
                 await closeQuarantinedConnection();
+                if (!fresh && definitions[5]?.sql === freshGameMigrations[5].sql) {
+                    throw new Error('Schema 006 requires fresh ownership');
+                }
                 const db = await open();
                 connectionIdentity = {};
                 try {
@@ -108,6 +111,10 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     const version = await readSchemaVersion(db);
                     if (version > latest) throw new Error(`Database version ${version} is newer than supported version ${latest}`);
                     const freshEpoch = await fresh?.checkOpen(db, version);
+                    if (!fresh && await db.getFirstAsync(
+                        "SELECT 1 FROM sqlite_schema WHERE name IN ('game_store_identity','pending_game_command') LIMIT 1")) {
+                        throw new Error('Schema 006 requires fresh ownership');
+                    }
                     if (ownership === 'ordinary' && await db.getFirstAsync(
                         "SELECT 1 FROM sqlite_schema WHERE name='historical_stage_progress'")) {
                         throw new Error('Private historical stage cannot be opened for gameplay');
@@ -188,7 +195,10 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
     function query<Row = SqlRow>(request: StatementRequest): Promise<QueryResult<Row>>;
     function query<Row = SqlRow>(request: StatementRequest): Promise<QueryResult<Row>> {
         const statement = snapshotRequest(request, false);
-        return enqueue(async () => execute<Row>(await connection(), statement, 0));
+        return enqueue(async () => {
+            if (fresh) await fresh.checkCurrent();
+            return execute<Row>(await connection(), statement, 0);
+        });
     }
 
     function transaction<const Requests extends readonly TransactionRequest[]>(requests: Requests): Promise<BatchResults<Requests>> {
@@ -197,6 +207,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         // Validate the entire batch before opening a connection or starting a transaction.
         const statements = Array.from(requests, request => snapshotRequest(request, true));
         return enqueue(async () => {
+            if (fresh) await fresh.checkCurrent();
             const db = await connection();
             const results: QueryResult<SqlRow>[] = [];
             try {
@@ -204,6 +215,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     for (const [index, statement] of statements.entries()) {
                         results.push(await execute<SqlRow>(db, statement, index));
                     }
+                    if (fresh && statements.some(statement => statement.kind === 'run')) await fresh.checkCurrent();
                 });
             } catch (error) {
                 await handleTransactionError(db, error);
@@ -226,7 +238,10 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
 
     /** These fixed operations share the owner queue and expose no connection or callbacks. */
     function receiptContinuity() {
-        return enqueue(async () => continuity(await connection()));
+        return enqueue(async () => {
+            if (fresh) await fresh.checkCurrent();
+            return continuity(await connection());
+        });
     }
 
     function commitImportedCommand(expected: ReceiptContinuity, requests: readonly GuardedRunRequest[]) {
@@ -238,11 +253,12 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
             try {
                 // A concurrent writer can no longer modify the database between the continuity check and the commit.
                 await runTransaction(db, async () => {
-                    if (fresh && !fresh.isCurrent()) throw new ReceiptContinuityChangedError();
+                    if (fresh) await fresh.checkCurrent();
                     const current = await continuity(db);
                     await execute(db, lease, 0);
                     if (!sameReceiptContinuity(expected, current)) throw new ReceiptContinuityChangedError();
                     for (const [index, statement] of statements.entries()) await execute(db, statement, index + 1);
+                    if (fresh) await fresh.checkCurrent();
                     committed = await continuity(db);
                 }, 'immediate');
             } catch (error) {
@@ -255,6 +271,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
 
     function verifyImportedReceipts(context: Extract<AuthorityContext, { kind: 'imported' | 'fresh' }>) {
         return enqueue(async () => {
+            if (fresh) await fresh.checkCurrent();
             const db = await connection();
             let verified: Awaited<ReturnType<typeof scanEpochReceipts>> | undefined;
             try {

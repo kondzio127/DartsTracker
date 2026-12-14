@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { randomBytes } from 'node:crypto';
-import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,7 @@ import { createPersistenceCoordinator } from '../application/persistenceCoordina
 import type { GameCommand } from '../application/pendingCommand';
 import { createDatabaseOwner, type DatabaseConnection, type SqlParams, type SqlRow } from './databaseOwner';
 import { createGameCommandJournal, pendingCommandGuard } from './gameCommandJournal';
-import { freshGameMigrations } from './migrations';
+import { freshGameMigrations, readSchemaVersion } from './migrations';
 import { createRepositoryPorts } from './repositoryPersistence';
 import { AuthorityQuarantine, freshAuthorityRead, type AuthorityContext } from './repositories/authorityState';
 import { isAuthorityEpoch } from './repositories/canonicalReceipt';
@@ -41,8 +41,8 @@ function referenceSchema() {
     } finally { scratch.close(); }
 }
 
-function desktopConnection(uri: string): DatabaseConnection {
-    const db = new DatabaseSync(uri, { allowExtension: false });
+function desktopConnection(uri: string, readOnly = false): DatabaseConnection {
+    const db = new DatabaseSync(uri, { allowExtension: false, readOnly });
     return {
         execAsync: async sql => db.exec(sql),
         runAsync: async (sql, params) => {
@@ -63,6 +63,40 @@ function exists(path: string) {
 function sameBinding(left: InstallationRecord | null, right: InstallationRecord) {
     return left?.path === right.path && left.state === right.state
         && (right.state === 'new' || ('epoch' in left && left.epoch === right.epoch));
+}
+
+function inspectSidecars(path: string) {
+    const wal = exists(path + '-wal');
+    const shm = exists(path + '-shm');
+    if (exists(path + '-journal') || (shm && !wal) ||
+        [wal, shm].some(file => file && (!file.isFile() || file.nlink !== 1))) {
+        throw new Error('Unexpected SQLite sidecar layout');
+    }
+    if (!wal?.size) return Boolean(wal);
+    const header = Buffer.alloc(32);
+    const descriptor = openSync(path + '-wal', 'r');
+    try {
+        const length = readSync(descriptor, header, 0, header.length, 0);
+        const magic = header.readUInt32BE(0);
+        const pageSize = header.readUInt32BE(8);
+        if (length !== header.length || (magic !== 0x377f0682 && magic !== 0x377f0683) ||
+            header.readUInt32BE(4) !== 3007000 || pageSize < 512 || pageSize > 65536 ||
+            (pageSize & (pageSize - 1)) !== 0) {
+            throw new Error('Invalid SQLite WAL header');
+        }
+        // SQLite uses the magic number to select the checksum input byte order.
+        const word = (offset: number) => magic === 0x377f0682 ? header.readUInt32LE(offset) : header.readUInt32BE(offset);
+        let first = 0;
+        let second = 0;
+        for (let offset = 0; offset < 24; offset += 8) {
+            first = (first + word(offset) + second) >>> 0;
+            second = (second + word(offset + 4) + first) >>> 0;
+        }
+        if (first !== header.readUInt32BE(24) || second !== header.readUInt32BE(28)) {
+            throw new Error('Invalid SQLite WAL header checksum');
+        }
+    } finally { closeSync(descriptor); }
+    return true;
 }
 
 /** Open under exclusive harness control of the database, sidecars, and installation record. */
@@ -89,6 +123,13 @@ export async function openFreshGameDatabase(options: {
     let schema: ReturnType<typeof referenceSchema>;
     const isCurrent = () => active && reservedPaths.has(key);
     const hasSidecars = () => ['-wal', '-shm', '-journal'].some(suffix => exists(path + suffix));
+
+    async function requireBinding() {
+        let current;
+        try { current = await binding.read(); }
+        catch (error) { throw new AuthorityQuarantine('authority', error); }
+        if (!sameBinding(current, bound)) throw new AuthorityQuarantine('authority');
+    }
 
     async function verifyFile(db: DatabaseConnection) {
         await runTransaction(db, async () => {
@@ -119,9 +160,15 @@ export async function openFreshGameDatabase(options: {
         });
     }
 
+    async function verifyExistingFile(db: DatabaseConnection, version: number) {
+        if (version > 6) throw new Error(`Database version ${version} is newer than supported version 6`);
+        if (version !== 6) throw new Error('Existing fresh game database must use schema 006');
+        await verifyFile(db);
+    }
+
     const owner = createDatabaseOwner(async () => {
         if (shuttingDown) throw new Error('Fresh database owner is closed');
-        if (!sameBinding(await binding.read(), bound)) throw new Error('Installation binding changed before opening SQLite');
+        await requireBinding();
         if (shuttingDown) throw new Error('Fresh database owner closed during reopen');
         createdConnection = mayCreate;
         mayCreate = false;
@@ -132,10 +179,29 @@ export async function openFreshGameDatabase(options: {
         const file = exists(path);
         if (!file?.isFile() || file.nlink !== 1) throw new Error('Fresh database is missing or has an unsupported file identity');
         const uri = pathToFileURL(path);
+        if (!createdConnection) {
+            const hasWal = inspectSidecars(path);
+            const probeUri = new URL(uri);
+            probeUri.searchParams.set('mode', 'ro');
+            // With no WAL under the exclusive reservation, this also avoids creating sidecars on refusal.
+            if (!hasWal) probeUri.searchParams.set('immutable', '1');
+            const probe = desktopConnection(probeUri.href, true);
+            try { await verifyExistingFile(probe, await readSchemaVersion(probe)); }
+            finally { await probe.closeAsync(); }
+            await requireBinding();
+            const after = exists(path);
+            if (!after?.isFile() || after.nlink !== 1 || after.dev !== file.dev || after.ino !== file.ino ||
+                after.size !== file.size || after.mtimeMs !== file.mtimeMs) {
+                throw new Error('Fresh database file changed during identity verification');
+            }
+        }
         uri.searchParams.set('mode', 'rw');
         return (options.connect ?? desktopConnection)(uri.href);
     }, freshGameMigrations, {
-        isCurrent,
+        async checkCurrent() {
+            if (!isCurrent()) throw new AuthorityQuarantine('authority');
+            await requireBinding();
+        },
         async checkOpen(db, version) {
             if (createdConnection) {
                 if (version !== 0 || await db.getFirstAsync('SELECT 1 FROM sqlite_schema LIMIT 1')) {
@@ -143,8 +209,7 @@ export async function openFreshGameDatabase(options: {
                 }
                 return bound.epoch;
             }
-            if (version !== 6) throw new Error('Existing fresh game database must use schema 006');
-            await verifyFile(db);
+            await verifyExistingFile(db, version);
             return undefined;
         },
     });

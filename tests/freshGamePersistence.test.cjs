@@ -603,3 +603,239 @@ test('records desktop transaction and startup timings', async t => {
   t.diagnostic(JSON.stringify({ node: process.version, initialize: milliseconds(initialize),
     reopen: milliseconds(reopen), recovery: milliseconds(elapsed(recovering)), ...averages }));
 });
+
+test('foreign epoch with a hot WAL is refused without opening a writer or checkpointing', async t => {
+  const f = harness(t);
+  await f.open();
+  await f.close();
+  const source = f.path + '.source';
+  fs.copyFileSync(f.path, source);
+  const writer = f.file.open(source);
+  writer.native.exec('PRAGMA wal_autocheckpoint=0; UPDATE practice_format SET payload_version=2');
+  fs.copyFileSync(source, f.path);
+  fs.copyFileSync(source + '-wal', f.path + '-wal');
+  assert.ok(fs.statSync(f.path + '-wal').size > 32);
+  f.write({ ...f.read(), epoch: '0'.repeat(32) });
+  const paths = [f.path, f.path + '-wal'];
+  const before = paths.map(path => fs.readFileSync(path));
+  const connections = f.file.connections.length;
+  await assert.rejects(f.open(), /identity mismatch/);
+  paths.forEach((path, index) => assert.ok(fs.existsSync(path) && before[index].equals(fs.readFileSync(path)),
+    'read-only refusal must preserve ' + path));
+  assert.equal(f.file.connections.length, connections, 'do not request a write-capable connection');
+});
+
+for (const [name, suffix, contents] of [
+  ['orphan SHM', '-shm', Buffer.alloc(32768)],
+  ['invalid nonempty WAL', '-wal', Buffer.alloc(64)],
+  ['unexpected rollback journal', '-journal', Buffer.alloc(1024)],
+]) test(`established installation refuses ${name} and preserves the evidence`, async t => {
+  const f = harness(t);
+  await f.open();
+  await f.close();
+  const original = fs.readFileSync(f.path);
+  fs.writeFileSync(f.path + suffix, contents);
+  const connections = f.file.connections.length;
+  await assert.rejects(f.open(), /sidecar|WAL|journal/);
+  assert.equal(f.file.connections.length, connections);
+  assert.deepEqual(fs.readFileSync(f.path), original);
+  assert.deepEqual(fs.readFileSync(f.path + suffix), contents);
+});
+
+test('ordinary owner with the fresh migration list cannot mutate a version 006 installation', async t => {
+  const f = harness(t);
+  await f.open();
+  await f.close();
+  const { freshGameMigrations } = require('../build/engine-tests/src/database/migrations.js');
+  const ordinary = createDatabaseOwner(async () => f.file.open(f.path), freshGameMigrations);
+  try {
+    await assert.rejects(ordinary.query({ kind: 'run', sql: 'UPDATE game_revision SET revision=1' }), /fresh ownership/);
+    assert.equal(f.state().revision, 0);
+  } finally { await ordinary.close(); }
+});
+
+test('mislabeling schema 006 as 005 does not grant an ordinary owner write access', async t => {
+  const f = harness(t);
+  await f.open();
+  await f.close();
+  f.inspect(db => db.exec('PRAGMA user_version=5'));
+  const ordinary = createDatabaseOwner(async () => f.file.open(f.path));
+  try {
+    await assert.rejects(ordinary.query({ kind: 'run', sql: 'UPDATE game_revision SET revision=1' }), /fresh ownership/);
+    assert.equal(f.state().revision, 0);
+  } finally { await ordinary.close(); }
+});
+
+test('revoking the trusted binding after durable preparation prevents gameplay dispatch', async t => {
+  const f = harness(t);
+  const opened = await f.open();
+  const original = f.read();
+  const input = f.c.prepare('player', 0, () => player('a'));
+  let prepared = false;
+  f.hook = async (method, [sql], proceed) => {
+    const result = await proceed();
+    if (method === 'runAsync' && prepareSql.test(sql)) prepared = true;
+    if (prepared && method === 'execAsync' && sql === 'COMMIT') {
+      f.hook = null;
+      f.write({ ...original, epoch: '0'.repeat(32) });
+    }
+    return result;
+  };
+  assert.equal((await f.c.submit(input)).status, 'uncertain');
+  assert.equal((await f.c.recover()).status, 'quarantined');
+  assert.equal(f.c.isBlocked(), true);
+  assert.deepEqual(await f.c.submit(f.c.prepare('classic', 0, () => classic)), { status: 'blocked' });
+  const interrupted = f.state();
+  assert.equal(interrupted.revision, 0);
+  assert.equal(interrupted.receipts.length, 0);
+  assert.deepEqual(interrupted.pending.command_bytes, Uint8Array.from(Buffer.from(commandBytes(input))));
+  await f.close();
+  assert.deepEqual(await opened.coordinator.retryPending(), { status: 'blocked' });
+  f.write(original);
+  assert.equal((await f.open()).recovery.status, 'retryable');
+  assert.equal((await f.c.retryPending()).status, 'committed');
+  assert.equal(f.state().revision, 1);
+});
+
+test('concurrent first opens admit only the owner that reserved provisioning', async t => {
+  const f = harness(t);
+  const entered = deferred();
+  const resume = deferred();
+  let reservations = 0;
+  f.bindingFault = async (phase, record) => {
+    if (phase !== 'before' || record.state !== 'provisioning') return;
+    reservations++;
+    entered.resolve();
+    await resume.promise;
+  };
+  const first = f.open();
+  try {
+    await entered.promise;
+    await assert.rejects(f.open(true), /already has an owner/);
+    assert.deepEqual(f.read(), { state: 'new', path: f.path });
+    assert.equal(fs.existsSync(f.path), false);
+  } finally { resume.resolve(); }
+  assert.equal((await first).authorityEpoch, f.read().epoch);
+  assert.equal(reservations, 1);
+  assert.equal(f.state().revision, 0);
+});
+
+test('disposal drains a committed Manual checkout with a lost response and drops a queued Classic Undo', async t => {
+  const f = harness(t);
+  const opened = await f.open();
+  const c = opened.coordinator;
+  let revision = await createPlayers(c, ['a']);
+  const step = async (domain, fields) => {
+    assert.equal((await submit(c, domain, revision++, fields)).status, 'committed');
+  };
+  await step('x01', manual);
+  await step('classic', classic);
+  let data = await restore(c);
+  const metadata = { visitId: 'dispose-visit', nextLegId: 'next-leg', now };
+  await step('x01', { kind: 'record-dart', context: data.x01.context, input: dart(20, 2), metadata });
+  await step('classic', { kind: 'dart', context: data.classic.context, hit: true, historyId: 'dispose-win', now });
+  data = await restore(c);
+  const input = c.prepare('x01', revision, () => ({ kind: 'confirm-visit', context: data.x01.context, metadata }));
+  const undo = c.prepare('classic', revision, () => ({ kind: 'undo', context: data.classic.context }));
+  const classicLease = c.captureInput('classic');
+  const entered = deferred();
+  const resume = deferred();
+  let wroteReceipt = false;
+  f.hook = async (method, [sql], proceed) => {
+    const result = await proceed();
+    if (method === 'runAsync' && gameplaySql.test(sql)) wroteReceipt = true;
+    if (wroteReceipt && method === 'execAsync' && sql === 'COMMIT') {
+      f.hook = null;
+      entered.resolve();
+      await resume.promise;
+      throw new Error('Caller lost the already durable checkout response');
+    }
+    return result;
+  };
+  const dispatched = c.submit(input, c.captureInput('x01'));
+  let queued;
+  let closing;
+  try {
+    await entered.promise;
+    queued = c.submit(undo, classicLease);
+    closing = f.close();
+    await assert.rejects(f.open(), /already has an owner/);
+  } finally { resume.resolve(); }
+  const outcome = await dispatched;
+  assert.equal(outcome.status, 'committed');
+  assert.equal(outcome.acknowledgement.commandId, input.command.commandId);
+  assert.equal(outcome.cleanupPending, false);
+  assert.deepEqual(await queued, { status: 'blocked' });
+  await closing;
+  assert.equal(await c.refresh(true), false);
+  await f.open();
+  const durable = f.state();
+  assert.equal(durable.revision, revision + 1);
+  assert.equal(durable.pending, undefined);
+  assert.equal(durable.receipts.filter(row => row.command_id === input.command.commandId && row.acknowledged === 1).length, 1);
+  assert.equal(durable.receipts.some(row => row.command_id === undo.command.commandId), false);
+  await f.c.loadHistory({ domain: 'x01' });
+  const visits = f.c.publication().histories.x01.rows[0].legs[0].visits;
+  assert.equal(visits.length, 1);
+  assert.equal(visits[0].totalScore, 40);
+  assert.equal(f.c.publication().coherent.classic.winnerPlayerId, 'a');
+});
+
+test('Classic winning Undo with a lost seal response is acknowledged only once after reopening', async t => {
+  const f = harness(t);
+  await f.open();
+  let revision = await createPlayers(f.c, ['a']);
+  assert.equal((await submit(f.c, 'classic', revision++, classic)).status, 'committed');
+  let data = await restore(f.c);
+  assert.equal((await submit(f.c, 'classic', revision++, {
+    kind: 'dart', context: data.classic.context, hit: true, historyId: 'undo-win', now,
+  })).status, 'committed');
+  data = await restore(f.c);
+  const input = f.c.prepare('classic', revision, () => ({ kind: 'undo', context: data.classic.context }));
+  loseCommit(f, sealSql);
+  assert.equal((await f.c.submit(input, f.c.captureInput('classic'))).status, 'uncertain');
+  const sealed = f.state();
+  assert.equal(sealed.revision, revision + 1);
+  assert.equal(sealed.pending.sealed_receipt_id, input.command.commandId);
+  assert.equal(sealed.receipts.at(-1).acknowledged, 1);
+  const reopened = await f.restart();
+  assert.equal(reopened.recovery.status, 'committed');
+  assert.equal(reopened.recovery.firstAcknowledgement, false);
+  assert.equal(reopened.coordinator.publication().coherent.classic.statesByPlayer.a.dartsThrown, 0);
+  assert.equal(f.state().pending, undefined);
+  assert.equal(f.state().revision, revision + 1);
+  await f.c.loadHistory({ domain: 'classic' });
+  assert.deepEqual(f.c.publication().histories.classic.rows, []);
+});
+
+test('Standard completion survives lost cleanup without duplicating the review or twentieth attempt', async t => {
+  const f = harness(t);
+  await f.open();
+  let revision = await createPlayers(f.c, ['a']);
+  assert.equal((await submit(f.c, 'standard-practice', revision++, practice)).status, 'committed');
+  for (let target = 1; target < 20; target++) {
+    const data = await restore(f.c);
+    const context = data.activePractice.workspace.input;
+    assert.equal(context.target.segment, target);
+    const outcome = await submit(f.c, 'standard-practice', revision++, { kind: 'record', context, input: quick(true), now });
+    assert.equal(outcome.status, 'committed');
+  }
+  const data = await restore(f.c);
+  const input = f.c.prepare('standard-practice', revision, () => ({
+    kind: 'record', context: data.activePractice.workspace.input, input: quick(true), now,
+  }));
+  loseCommit(f, cleanupSql);
+  const outcome = await f.c.submit(input, f.c.captureInput('standard-practice'));
+  assert.equal(outcome.status, 'committed');
+  assert.equal(outcome.cleanupPending, true);
+  assert.equal(f.c.isBlocked(), true);
+  assert.equal(f.state().pending, undefined);
+  assert.equal((await f.restart()).recovery.status, 'idle');
+  const review = f.c.publication().coherent.activePractice.review;
+  assert.equal(review.status, 'completed');
+  assert.equal(review.attempts.length, 20);
+  await f.c.loadHistory({ domain: 'standard-practice' });
+  assert.equal(f.c.publication().histories['standard-practice'].rows.length, 1);
+  assert.equal(f.state().revision, revision + 1);
+  assert.equal(f.state().receipts.filter(row => row.command_id === input.command.commandId).length, 1);
+});

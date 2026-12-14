@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { openSync, closeSync, fstatSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
-import { migrations } from '../migrations';
+import { historicalMigrations } from '../migrations';
 
 export class Refusal extends Error {
     constructor(readonly code: string, readonly node?: number) { super(code); }
@@ -30,7 +30,7 @@ const schemaSql = 'SELECT name,type,tbl_name,sql FROM sqlite_schema ORDER BY nam
 function referenceSchema() {
     const scratch = new DatabaseSync(':memory:');
     try {
-        for (const migration of migrations) scratch.exec(migration.sql);
+        for (const migration of historicalMigrations) scratch.exec(migration.sql);
         return scratch.prepare(schemaSql).all();
     } finally { scratch.close(); }
 }

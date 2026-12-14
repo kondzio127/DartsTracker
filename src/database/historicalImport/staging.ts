@@ -1,6 +1,6 @@
 import { createDatabaseOwner, type DatabaseConnection, type GuardedRunRequest, type SqlValue } from '../databaseOwner';
 import { createApplicationReads } from '../applicationReads';
-import { migrations } from '../migrations';
+import { historicalMigrations } from '../migrations';
 import { mapHistoricalSource } from './mapping';
 import { importerVersion, MappingLimitError, mappingVersion, row, type Mapping, type StageRow } from './mappingEvidence';
 import { captureSource, codecVersion, hex, openCapture, sameBytes, sourceKey,
@@ -272,7 +272,7 @@ function now() { return globalThis.performance?.now() ?? Date.now(); }
 /** Only this closure opens the staging owner. Callers receive candidate evidence and a verifier handoff. */
 export function createHistoricalStagingOwner(environment: StagingEnvironment) {
     let running = false;
-    const database = createDatabaseOwner(() => environment.open(), migrations, 'private-historical-staging');
+    const database = createDatabaseOwner(() => environment.open(), historicalMigrations, 'private-historical-staging');
 
     async function stage(reader: SyntheticSourceReader, identity: CaptureIdentity, options: StageOptions = {}) {
         if (running) throw new Error('Historical staging is already running');

@@ -233,7 +233,9 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                 locked = false;
                 // An empty journal does not certify a readable workspace. Verify
                 // it without replacing the caller's initial projection request.
-                if (needsRestoration) await readProjection(true, false).catch(() => undefined);
+                if (journal.findAcknowledged) {
+                    if (!await readProjection(true, true)) return uncertain(new Error('Gameplay restoration was superseded'));
+                } else if (needsRestoration) await readProjection(true, false).catch(() => undefined);
                 return { status: 'idle' };
             }
             const record = readSlot(stored);
@@ -254,7 +256,7 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             const observation = await ports.recover(input, record.committedRevision !== null);
             if (observation.status === 'quarantined') return settle(input, record.command, stored, observation);
             if (ports.authorityEpoch !== undefined) {
-                if (!journal.readAcknowledgement) return quarantinePending('Imported acknowledgement evidence is unavailable');
+                if (!journal.readAcknowledgement) return quarantinePending('Durable acknowledgement evidence is unavailable');
                 const saved = await journal.readAcknowledgement(input.command.commandId);
                 if (record.committedRevision === null ? saved !== null : !saved
                     || saved.commandId !== input.command.commandId || saved.domain !== input.domain
@@ -287,7 +289,9 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                 return outcome;
             }
             const outcome = await settle(input, record.command, stored, observation);
-            if (outcome.status === 'committed') await readProjection(true, true).catch(() => undefined);
+            if (outcome.status === 'committed' || (journal.findAcknowledged && !locked && needsRestoration)) {
+                await readProjection(true, true).catch(() => undefined);
+            }
             return outcome;
         } catch (error) {
             if (ports.authorityEpoch !== undefined) {
@@ -357,6 +361,17 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                 if (!inputIsCurrent(input, lease)) return { status: 'rejected', reason: 'stale-ui-input' };
                 const recorded = slotBytes({ command: bytes, committedRevision: null });
                 try {
+                    if (journal.findAcknowledged) {
+                        const saved = await journal.findAcknowledged(input);
+                        if (saved === 'conflict') return { status: 'conflict' };
+                        if (saved) {
+                            if (saved.committedRevision > publication.revision && admit(saved.committedRevision)) requireRestoration();
+                            return { status: 'committed', acknowledgement: saved, firstAcknowledgement: false, cleanupPending: false };
+                        }
+                        if (disposed || !inputIsCurrent(input, lease)) {
+                            return disposed ? { status: 'blocked' } : { status: 'rejected', reason: 'stale-ui-input' };
+                        }
+                    }
                     safeIfAbsent = true;
                     undispatched = { entry: recorded, input, lease };
                     if (!await journal.compareAndSet(null, recorded)) {
@@ -366,7 +381,7 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
                     slot = recorded;
                     safeIfAbsent = false;
                     if (ports.authorityEpoch !== undefined) {
-                        if (!journal.readAcknowledgement) return quarantinePending('Imported acknowledgement evidence is unavailable');
+                        if (!journal.readAcknowledgement) return quarantinePending('Durable acknowledgement evidence is unavailable');
                         if (await journal.readAcknowledgement(input.command.commandId)) {
                             return quarantinePending('Unsealed pending command already has a durable acknowledgement');
                         }

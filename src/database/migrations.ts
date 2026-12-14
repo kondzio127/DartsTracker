@@ -3,16 +3,23 @@ import { commandSchema } from './migrations/002_game_commands';
 import { x01Schema } from './migrations/003_x01_history';
 import { practiceSchema } from './migrations/004_practice';
 import { historicalImportSchema } from './migrations/005_historical_import';
+import { freshGameStoreSchema } from './migrations/006_fresh_game_store';
 import { backfillClassicWinningUndo } from './migrations/classicWinningBackfill';
 import { runTransaction } from './transactionBoundary';
 
 export interface Migration { readonly version: number; readonly sql: string; readonly validation?: 'classic-winning-undo' }
-export const migrations: readonly Migration[] = Object.freeze([
+export const historicalMigrations: readonly Migration[] = Object.freeze([
     Object.freeze({ version: 1, sql: initialSchema }),
     Object.freeze({ version: 2, sql: commandSchema }),
     Object.freeze({ version: 3, sql: x01Schema }),
     Object.freeze({ version: 4, sql: practiceSchema }),
     Object.freeze({ version: 5, sql: historicalImportSchema, validation: 'classic-winning-undo' }),
+]);
+// The existing owner entry points remain on 005. Only fresh provisioning uses 006.
+export const migrations = historicalMigrations;
+export const freshGameMigrations: readonly Migration[] = Object.freeze([
+    ...historicalMigrations,
+    Object.freeze({ version: 6, sql: freshGameStoreSchema }),
 ]);
 
 /** Minimal adapter implemented by Expo in production and real SQLite in tests. */
@@ -38,9 +45,12 @@ export function supportedVersion(definitions: readonly Migration[]): number {
 }
 
 /** Caller owns the connection: no concurrent statements may enter this transaction. */
-export async function migrateDatabase(db: MigrationDatabase, definitions = migrations): Promise<void> {
+export async function migrateDatabase(db: MigrationDatabase, definitions = migrations, freshEpoch?: string): Promise<void> {
     const latest = supportedVersion(definitions);
     const current = await readSchemaVersion(db);
+    if (freshEpoch !== undefined && (current !== 0 || definitions !== freshGameMigrations)) {
+        throw new Error('Fresh initialization requires an empty schema and the fresh migration list');
+    }
     if (current > latest) throw new Error(`Database version ${current} is newer than supported version ${latest}`);
     if (current === latest) return;
     await runTransaction(db, async () => {
@@ -50,6 +60,10 @@ export async function migrateDatabase(db: MigrationDatabase, definitions = migra
             if (migration.validation === 'classic-winning-undo') await backfillClassicWinningUndo(db);
             // This value comes only from the validated, immutable migration list.
             await db.execAsync(`PRAGMA user_version = ${migration.version}`);
+        }
+        if (freshEpoch !== undefined) {
+            const result = await db.runAsync('INSERT INTO game_store_identity VALUES (1, ?)', [freshEpoch]);
+            if (result.changes !== 1) throw new Error('Fresh database identity was not initialized');
         }
         if ((await db.getAllAsync('PRAGMA foreign_key_check')).length) throw new Error('SQLite foreign key check failed');
     });

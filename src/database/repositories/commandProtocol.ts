@@ -101,12 +101,13 @@ export function commandFailure(cause: unknown): CommandFailure {
 
 export function createCommandAuthority(database: RepositoryDatabase, scope: AuthorityContext) {
     const context = scope.kind === 'imported' ? { ...scope, manifest: { ...scope.manifest } } : scope;
+    const epoch = context.kind === 'imported' ? context.manifest.authorityEpoch : context.kind === 'fresh' ? context.epoch : undefined;
     let verified: { revision: number; continuity: ReceiptContinuity } | undefined;
     let generation = 0;
     function invalidate() { verified = undefined; generation++; }
 
     async function captureContinuity() {
-        if (context.kind !== 'imported') return undefined;
+        if (context.kind !== 'imported' && context.kind !== 'fresh') return undefined;
         if (!context.lease.isCurrent() || !database.receiptContinuity) {
             invalidate();
             throw new AuthorityQuarantine('authority');
@@ -115,7 +116,7 @@ export function createCommandAuthority(database: RepositoryDatabase, scope: Auth
     }
 
     async function checkReady(revision: number, plannedAt?: ReceiptContinuity) {
-        if (context.kind !== 'imported') return;
+        if (context.kind !== 'imported' && context.kind !== 'fresh') return;
         const current = await captureContinuity();
         if (!current || !plannedAt || !sameReceiptContinuity(current, plannedAt)) {
             invalidate();
@@ -150,8 +151,8 @@ export function createCommandAuthority(database: RepositoryDatabase, scope: Auth
     }
 
     async function commit(command: PreparedIdentity, writes: GuardedRunRequest[], plannedAt?: ReceiptContinuity) {
-        if (context.kind === 'imported') {
-            if (command.authorityEpoch !== context.manifest.authorityEpoch) throw new AuthorityQuarantine('epoch');
+        if (epoch !== undefined) {
+            if (command.authorityEpoch !== epoch) throw new AuthorityQuarantine('epoch');
             if (!plannedAt || !database.commitImportedCommand) throw new AuthorityQuarantine('authority');
             if (verified?.revision !== command.expectedRevision || !sameReceiptContinuity(verified.continuity, plannedAt)) {
                 throw new ReceiptContinuityChangedError();
@@ -162,7 +163,8 @@ export function createCommandAuthority(database: RepositoryDatabase, scope: Auth
             throw new AuthorityQuarantine('epoch');
         }
         canonicalReceipt(command.content, command.authorityEpoch);
-        const guard = context.kind === 'imported' ? [context.lease.writeGuard()] : [];
+        const guard = context.kind === 'imported' ? [context.lease.writeGuard()] :
+            context.kind === 'fresh' ? [context.lease.pendingGuard(command.commandId, command.expectedRevision, command.content)] : [];
         if (guard.length && guard[0].expectedChanges !== 1) throw new AuthorityQuarantine('authority');
         const ticket = generation;
         const requests: GuardedRunRequest[] = [
@@ -199,7 +201,7 @@ export function createCommandAuthority(database: RepositoryDatabase, scope: Auth
     return {
         database, reads, observe, probe, captureContinuity, checkReady, commit, invalidate, inspect,
         read: readAuthority(context),
-        epoch: context.kind === 'imported' ? context.manifest.authorityEpoch : undefined,
+        epoch, checksAllReads: context.kind === 'fresh',
     };
 }
 

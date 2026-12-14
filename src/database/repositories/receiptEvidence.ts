@@ -1,6 +1,6 @@
 import type { SqlRow } from '../databaseOwner';
 import { canonicalReceipt } from './canonicalReceipt';
-import { AuthorityQuarantine, importedAuthorityRead, requireAuthority, type AuthorityContext } from './authorityState';
+import { AuthorityQuarantine, readAuthority, requireAuthority, type AuthorityContext } from './authorityState';
 
 export interface ReceiptContinuity {
     readonly connection: object;
@@ -38,17 +38,22 @@ export function validateReceipt(row: SqlRow, revision: number, floor: number, ep
     return { id, content, slot };
 }
 
-type Imported = Extract<AuthorityContext, { kind: 'imported' }>;
+type EpochAuthority = Extract<AuthorityContext, { kind: 'imported' | 'fresh' }>;
 interface ReceiptScan {
-    getFirstAsync<T>(sql: string): Promise<T | null>;
+    getFirstAsync<T>(sql: string, params?: (string | number)[]): Promise<T | null>;
     getAllAsync<T>(sql: string, params: number[]): Promise<T[]>;
 }
 
 /** Called only in a single owner-held read transaction pinned by the revision read. */
-export async function scanImportedReceipts(db: ReceiptScan, context: Imported) {
+export async function scanEpochReceipts(db: ReceiptScan, context: EpochAuthority) {
     const revision = revisionNumber(await db.getFirstAsync<SqlRow>(readRevision.sql));
-    const { floor, epoch } = requireAuthority(context, await db.getFirstAsync<SqlRow>(importedAuthorityRead.sql), revision);
-    const base = 'SELECT command_id, command_content, committed_revision FROM command_receipts';
+    const authority = readAuthority(context);
+    const { floor, epoch } = requireAuthority(context, await db.getFirstAsync<SqlRow>(authority.sql,
+        context.kind === 'fresh' ? [context.schemaCookie, context.epoch] : undefined), revision);
+    const base = context.kind === 'fresh' ? `SELECT command_id, command_content, committed_revision, acknowledged,
+        EXISTS (SELECT 1 FROM pending_game_command p WHERE p.command_id=r.command_id
+            AND p.expected_revision+1=r.committed_revision AND p.sealed_receipt_id IS NULL) AS unresolved
+        FROM command_receipts r` : 'SELECT command_id, command_content, committed_revision FROM command_receipts';
     const pageSize = 512;
     let previous = floor;
     let cursor: number | undefined;
@@ -57,6 +62,9 @@ export async function scanImportedReceipts(db: ReceiptScan, context: Imported) {
             const rows: SqlRow[] = await db.getAllAsync(base + (cursor === undefined ? '' : ' WHERE committed_revision > ?')
                 + ' ORDER BY committed_revision LIMIT ?', cursor === undefined ? [pageSize] : [cursor, pageSize]);
             for (const row of rows) {
+                if (context.kind === 'fresh' && row.acknowledged !== 1 && !(row.acknowledged === 0 && row.unresolved === 1)) {
+                    throw new Error('Unacknowledged receipt has no unresolved pending command');
+                }
                 const { slot } = validateReceipt(row, revision, floor, epoch);
                 if (slot !== previous + 1) throw new Error('Missing receipt slot ' + (previous + 1));
                 previous = slot;

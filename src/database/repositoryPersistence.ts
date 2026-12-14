@@ -8,7 +8,7 @@ import { createClassicRepository, prepareClassicCommand } from './repositories/c
 import { createStandardPracticeRepository } from './repositories/standardPracticeRepository';
 import { preparePractice } from './repositories/standardPracticeCommands';
 
-function prepare(input: GameCommand): PreparedIdentity | string {
+export function prepareGameCommand(input: GameCommand): PreparedIdentity | string {
     switch (input.domain) {
         case 'player': return preparePlayerCommand(input.command);
         case 'classic': return prepareClassicCommand(input.command).identity;
@@ -46,7 +46,7 @@ export function createRepositoryPorts(database: RepositoryDatabase, context: Aut
         // A bad projection can obscure a successful save. The same canonical
         // receipt verifier can prove a commit independently. Absence here does
         // not certify a retry or replace a repository's uncertain result.
-        const identity = prepare(input);
+        const identity = prepareGameCommand(input);
         if (typeof identity === 'string') return result;
         try {
             const receipt = await authority.probe(identity, sealed);
@@ -54,7 +54,7 @@ export function createRepositoryPorts(database: RepositoryDatabase, context: Aut
         } catch (error) {
             const failure = commandFailure(error);
             if (failure.status === 'quarantined') return failure;
-            if (context.kind === 'imported') return { status: 'quarantined', reason: 'authority', cause: error };
+            if (authority.epoch !== undefined) return { status: 'quarantined', reason: 'authority', cause: error };
         }
         return result;
     }
@@ -67,7 +67,7 @@ export function createRepositoryPorts(database: RepositoryDatabase, context: Aut
             catch (error) { authority.invalidate(); throw error; }
         },
         validate(input) {
-            const identity = prepare(input);
+            const identity = prepareGameCommand(input);
             return typeof identity === 'string' ? identity : undefined;
         },
         execute: input => resolve('execute', input),

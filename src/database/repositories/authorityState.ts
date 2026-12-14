@@ -12,6 +12,15 @@ export type AuthorityContext =
     | { readonly kind: 'private-staging' }
     | { readonly kind: 'prepared-import' }
     | {
+        readonly kind: 'fresh';
+        readonly epoch: string;
+        readonly schemaCookie: number;
+        readonly lease: {
+            isCurrent(): boolean;
+            pendingGuard(commandId: string, expectedRevision: number, content: string): GuardedRunRequest;
+        };
+    }
+    | {
         readonly kind: 'imported';
         readonly manifest: CertifiedImport;
         readonly lease: {
@@ -42,7 +51,19 @@ const noHistoricalTables = "NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name I
 const isolatedPreImport = 'EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version = ?) AND ' + noHistoricalTables;
 const isolatedSchema005 = "EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version=5) AND NOT EXISTS (SELECT 1 FROM historical_authority) AND NOT EXISTS (SELECT 1 FROM historical_import_manifest) AND NOT EXISTS (SELECT 1 FROM historical_archive)";
 
+const historicalTables = ['historical_authority', 'historical_import_manifest', 'historical_archive',
+    'historical_archive_chunk', 'historical_source_node', 'historical_item', 'historical_binding', 'historical_field_decision'];
+export const freshAuthorityPredicate = `EXISTS (SELECT 1 FROM pragma_user_version WHERE user_version=6)
+    AND EXISTS (SELECT 1 FROM pragma_schema_version WHERE schema_version=?)
+    AND EXISTS (SELECT 1 FROM game_store_identity WHERE singleton=1 AND authority_epoch=?)
+    AND ${historicalTables.map(table => `NOT EXISTS (SELECT 1 FROM ${table})`).join(' AND ')}`;
+
+export function freshAuthorityRead(schemaCookie: number, epoch: string) {
+    return { kind: 'first', sql: 'SELECT ' + freshAuthorityPredicate + ' AS fresh', params: [schemaCookie, epoch] } satisfies FirstRequest;
+}
+
 export function readAuthority(context: AuthorityContext): FirstRequest {
+    if (context.kind === 'fresh') return freshAuthorityRead(context.schemaCookie, context.epoch);
     if (context.kind === 'isolated-legacy' && context.schemaVersion < 5) {
         return { kind: 'first', sql: 'SELECT ' + isolatedPreImport + ' AS legacy', params: [context.schemaVersion] };
     }
@@ -59,6 +80,9 @@ export function certifiedBaseline(manifest: CertifiedImport, row: SqlRow | null,
 }
 
 export function requireAuthority(context: AuthorityContext, row: SqlRow | null, revision: number): { floor: number; epoch?: string } {
+    if (context.kind === 'fresh' && row?.fresh === 1 && isAuthorityEpoch(context.epoch) && context.lease.isCurrent()) {
+        return { floor: 0, epoch: context.epoch };
+    }
     if (context.kind === 'isolated-legacy') {
         const allowed = context.schemaVersion < 5 ? row?.legacy === 1
             : row?.user_version === 5 && row.phase === null && row.manifest_count === 0 && row.has_archive === 0;
@@ -71,6 +95,10 @@ export function requireAuthority(context: AuthorityContext, row: SqlRow | null, 
 }
 
 export function authorityWritePredicate(context: AuthorityContext) {
+    if (context.kind === 'fresh') {
+        if (!context.lease.isCurrent()) throw new AuthorityQuarantine('authority');
+        return { sql: freshAuthorityPredicate, params: [context.schemaCookie, context.epoch] };
+    }
     if (context.kind === 'isolated-legacy') {
         return context.schemaVersion < 5
             ? { sql: isolatedPreImport, params: [context.schemaVersion] }

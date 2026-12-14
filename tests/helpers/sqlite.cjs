@@ -11,8 +11,8 @@ function fixture(t) {
     for (const item of connections) if (!item.closed) item.closeAsync();
     rmSync(directory, { recursive: true, force: true });
   });
-  function open() {
-    const native = new DatabaseSync(path);
+  function open(location = path) {
+    const native = new DatabaseSync(location);
     native.exec('PRAGMA foreign_keys=OFF'); // Owner must enable it; do not rely on Node defaults.
     const adapter = {
       native, closed: false,

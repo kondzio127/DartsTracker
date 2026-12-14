@@ -1,6 +1,6 @@
 import { migrations, Migration, migrateDatabase, readSchemaVersion, supportedVersion } from './migrations';
 import type { AuthorityContext } from './repositories/authorityState';
-import { ReceiptContinuityChangedError, sameReceiptContinuity, scanImportedReceipts, type ReceiptContinuity } from './repositories/receiptEvidence';
+import { ReceiptContinuityChangedError, sameReceiptContinuity, scanEpochReceipts, type ReceiptContinuity } from './repositories/receiptEvidence';
 import { AffectedRowCountError, runTransaction, TransactionOutcomeUnknownError } from './transactionBoundary';
 export { AffectedRowCountError } from './transactionBoundary';
 
@@ -74,9 +74,16 @@ export interface DatabaseConnection {
 
 export const BUSY_TIMEOUT_MS = 3000;
 
+interface FreshOwnership {
+    /** Validate an existing file before configuration, or return the authorized new epoch. */
+    checkOpen(db: DatabaseConnection, version: number): Promise<string | undefined>;
+    isCurrent(): boolean;
+}
+
 /** One owner per file. No connection or transaction-control methods escape this closure. */
 export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, definitions: readonly Migration[] = migrations,
-    ownership: 'ordinary' | 'private-historical-staging' = 'ordinary') {
+    ownership: 'ordinary' | 'private-historical-staging' | FreshOwnership = 'ordinary') {
+    const fresh = typeof ownership === 'object' ? ownership : undefined;
     let initialization: Promise<DatabaseConnection> | undefined;
     let connectionIdentity = {};
     let connectionToClose: DatabaseConnection | undefined;
@@ -100,6 +107,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     const latest = supportedVersion(definitions);
                     const version = await readSchemaVersion(db);
                     if (version > latest) throw new Error(`Database version ${version} is newer than supported version ${latest}`);
+                    const freshEpoch = await fresh?.checkOpen(db, version);
                     if (ownership === 'ordinary' && await db.getFirstAsync(
                         "SELECT 1 FROM sqlite_schema WHERE name='historical_stage_progress'")) {
                         throw new Error('Private historical stage cannot be opened for gameplay');
@@ -122,9 +130,17 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
                     if ((await db.getFirstAsync<{ timeout: number }>('PRAGMA busy_timeout'))?.timeout !== BUSY_TIMEOUT_MS) {
                         throw new Error('SQLite busy timeout was not configured');
                     }
-                    const journal = await db.getFirstAsync<{ journal_mode: string }>('PRAGMA journal_mode = WAL');
+                    const journal = await db.getFirstAsync<{ journal_mode: string }>(
+                        fresh && freshEpoch === undefined ? 'PRAGMA journal_mode' : 'PRAGMA journal_mode = WAL');
                     if (journal?.journal_mode.toLowerCase() !== 'wal') throw new Error('SQLite WAL mode is not enabled');
-                    await migrateDatabase(db, definitions);
+                    if (fresh) {
+                        await db.execAsync('PRAGMA synchronous = FULL; PRAGMA recursive_triggers = ON;');
+                        if ((await db.getFirstAsync<{ synchronous: number }>('PRAGMA synchronous'))?.synchronous !== 2 ||
+                            (await db.getFirstAsync<{ recursive_triggers: number }>('PRAGMA recursive_triggers'))?.recursive_triggers !== 1) {
+                            throw new Error('Fresh SQLite durability settings were not configured');
+                        }
+                    }
+                    await migrateDatabase(db, definitions, freshEpoch);
                     return db;
                 } catch (error) {
                     connectionToClose = db;
@@ -222,6 +238,7 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
             try {
                 // A concurrent writer can no longer modify the database between the continuity check and the commit.
                 await runTransaction(db, async () => {
+                    if (fresh && !fresh.isCurrent()) throw new ReceiptContinuityChangedError();
                     const current = await continuity(db);
                     await execute(db, lease, 0);
                     if (!sameReceiptContinuity(expected, current)) throw new ReceiptContinuityChangedError();
@@ -236,12 +253,12 @@ export function createDatabaseOwner(open: () => Promise<DatabaseConnection>, def
         });
     }
 
-    function verifyImportedReceipts(context: Extract<AuthorityContext, { kind: 'imported' }>) {
+    function verifyImportedReceipts(context: Extract<AuthorityContext, { kind: 'imported' | 'fresh' }>) {
         return enqueue(async () => {
             const db = await connection();
-            let verified: Awaited<ReturnType<typeof scanImportedReceipts>> | undefined;
+            let verified: Awaited<ReturnType<typeof scanEpochReceipts>> | undefined;
             try {
-                await runTransaction(db, async () => { verified = await scanImportedReceipts(db, context); });
+                await runTransaction(db, async () => { verified = await scanEpochReceipts(db, context); });
             } catch (error) {
                 await handleTransactionError(db, error);
             }

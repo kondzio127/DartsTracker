@@ -113,13 +113,14 @@ const bootstrapReads = [
 const allHistoryReads = [...x01HistoryReads(), ...classicHistoryReads, ...practiceHistoryReads()] as const;
 
 export function createApplicationReads(database: RepositoryDatabase, authority?: CommandAuthority) {
+    const noAuthority = { kind: 'first', sql: 'SELECT NULL WHERE 0' } as const;
     async function load(mode: 'bounded' | 'restore' | 'all', bootstrap?: { playableFrames: number } & (
         { manifest: CertifiedImport } | { privateStage: true; baseline: number })) {
-        const checkAuthority = mode !== 'bounded' && authority;
+        const checkAuthority = (mode !== 'bounded' || authority?.checksAllReads) && authority;
         const plannedAt = checkAuthority && !bootstrap ? await checkAuthority.captureContinuity() : undefined;
         const [authorityRow, revisionRow, players, xHead, xMembers, xScores, xDarts, xLegs, cHead, cMembers, cUndo, cResults, format, sHead, sMembers, ...extra] =
             await database.transaction([
-                bootstrap ? importedAuthorityRead : checkAuthority ? checkAuthority.read : { kind: 'first', sql: 'SELECT NULL WHERE 0' },
+                bootstrap ? importedAuthorityRead : checkAuthority ? checkAuthority.read : noAuthority,
                 ...coreReads, ...(mode === 'bounded' ? [] : openHistoryReads), ...(mode === 'all' ? allHistoryReads : []), ...(bootstrap ? bootstrapReads : []),
             ]);
         const revision = revisionNumber(revisionRow);
@@ -135,7 +136,10 @@ export function createApplicationReads(database: RepositoryDatabase, authority?:
                 inputRevision: count(sHead.input_revision, 'input revision', 1, revision) } }
             : null };
         const operational: OperationalRead = { revision, players: orderedPlayers(players), x01: x01?.view ?? null, classic, practice };
-        if (mode === 'bounded') return { operational };
+        if (mode === 'bounded') {
+            if (checkAuthority) await checkAuthority.checkReady(revision, plannedAt);
+            return { operational };
+        }
         const rows = (result: typeof extra[number]) => {
             if (!Array.isArray(result)) throw new Error('Missing history read result');
             return result;
@@ -194,18 +198,29 @@ export function createApplicationReads(database: RepositoryDatabase, authority?:
             return { ...restoration!, ...history! };
         },
         async readHistory(input: HistoryRequest): Promise<HistoryRead> {
+            const checkAuthority = authority?.checksAllReads ? authority : undefined;
+            const plannedAt = await checkAuthority?.captureContinuity();
+            const prefix = [checkAuthority?.read ?? noAuthority, readRevision] as const;
+            async function checkedRevision(scope: SqlRow | null, row: SqlRow | null) {
+                const revision = revisionNumber(row);
+                if (checkAuthority) {
+                    checkAuthority.inspect(revision, scope);
+                    await checkAuthority.checkReady(revision, plannedAt);
+                }
+                return revision;
+            }
             if (input.domain === 'classic') {
-                const [revision, sessions, rows] = await database.transaction([readRevision, ...classicHistoryReads]);
-                return { domain: 'classic', request: { domain: 'classic' }, revision: revisionNumber(revision), rows: decodeClassicHistory(sessions, rows) };
+                const [scope, revision, sessions, rows] = await database.transaction([...prefix, ...classicHistoryReads]);
+                return { domain: 'classic', request: { domain: 'classic' }, revision: await checkedRevision(scope, revision), rows: decodeClassicHistory(sessions, rows) };
             }
             const request = { domain: input.domain, id: input.id };
             if (request.domain === 'x01') {
-                const [revision, matches, players, legs, visits, darts] = await database.transaction([readRevision, ...x01HistoryReads(request.id)]);
-                return { domain: 'x01', request, revision: revisionNumber(revision), rows: x01History(matches, players, legs, visits, darts) };
+                const [scope, revision, matches, players, legs, visits, darts] = await database.transaction([...prefix, ...x01HistoryReads(request.id)]);
+                return { domain: 'x01', request, revision: await checkedRevision(scope, revision), rows: x01History(matches, players, legs, visits, darts) };
             }
             if (request.domain !== 'standard-practice') throw new TypeError('Unknown history domain');
-            const [revision, sessions, members, attempts] = await database.transaction([readRevision, ...practiceHistoryReads(request.id)]);
-            return { domain: 'standard-practice', request, revision: revisionNumber(revision), rows: standardHistory(sessions, members, attempts) };
+            const [scope, revision, sessions, members, attempts] = await database.transaction([...prefix, ...practiceHistoryReads(request.id)]);
+            return { domain: 'standard-practice', request, revision: await checkedRevision(scope, revision), rows: standardHistory(sessions, members, attempts) };
         },
     };
 }

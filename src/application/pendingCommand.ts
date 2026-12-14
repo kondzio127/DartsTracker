@@ -26,6 +26,8 @@ export interface PendingCommandStorage {
     compareAndSet(expected: string | null, next: string | null): Promise<boolean>;
     /** Required for imported work. Return the paired durable acknowledgement for the ID, if any. */
     readAcknowledgement?(commandId: string): Promise<Acknowledgement | null>;
+    /** Detect an already acknowledged submission before opening a new pending slot. */
+    findAcknowledged?(input: GameCommand): Promise<Acknowledgement | 'conflict' | null>;
     /**
      * Seal the expected slot and record the acknowledgement atomically. The
      * identity is globally unique. Matching repeats return first=false.

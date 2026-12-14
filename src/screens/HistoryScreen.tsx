@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import { useMemo as useThemeMemo } from 'react';
 import { useAppTheme } from '../theme/useAppTheme';
@@ -108,12 +109,11 @@ export default function HistoryScreen({ navigation, route }: Props) {
         const match = matches.find(m => m.id === matchId);
         if (!match) return;
 
-        startMatch({
+        afterSave(startMatch({
             playerIds: match.playerIds,
             startScore: match.startScore,
             bestOfLegs: match.bestOfLegs,
-        });
-        navigation.navigate('Scoreboard');
+        }), navigation, () => navigation.navigate('Scoreboard'));
     };
 
     const confirmDelete = (matchId: string) => {

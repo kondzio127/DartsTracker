@@ -31,6 +31,7 @@
     "src/store/gameStore.ts",
     "src/database/**/*.ts",
     "native-harness/scoring.ts",
+    "android-gameplay/controller.ts",
     "tests/databaseTypes.ts"
   ]
 }

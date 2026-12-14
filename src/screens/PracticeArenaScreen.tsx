@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -34,8 +35,8 @@ export default function PracticeArenaScreen({ navigation }: ArenaProps) {
 
     const resume = () => {
         if (!current || !writable || locked) return;
-        if (current.status === 'paused' && !change({ type: 'resume', sessionId: current.id })) return;
-        navigation.navigate('PracticeLive', { sessionId: current.id });
+        const resumed = current.status !== 'paused' || change({ type: 'resume', sessionId: current.id });
+        afterSave(resumed, navigation, () => navigation.navigate('PracticeLive', { sessionId: current.id }));
     };
 
     return (
@@ -97,10 +98,10 @@ export function PracticeSetupScreen({ navigation }: SetupProps) {
     const current = data?.current;
 
     const start = (replaceId?: string) => {
-        if (change({ type: 'start', playerIds: selected, replaceId })) {
+        afterSave(change({ type: 'start', playerIds: selected, replaceId }), navigation, () => {
             const current = readPractice(useGameStore.getState().practice).data?.current;
             if (current) navigation.replace('PracticeLive', { sessionId: current.id, input: startInput ?? defaultInput });
-        }
+        });
     };
     const startClassic = (expectedStart?: string) => {
         const store = useGameStore.getState();
@@ -109,8 +110,7 @@ export function PracticeSetupScreen({ navigation }: SetupProps) {
         if (currentStart !== expectedStart || isX01ConfirmationLocked()
             || !Number.isSafeInteger(maximumValue) || maximumValue < 1
             || !selected.length || selected.some(id => !store.players.some(player => player.id === id && !player.isHidden))) return;
-        store.startAroundTheClock(selected, maximumValue);
-        navigation.replace('AroundTheClock');
+        afterSave(store.startAroundTheClock(selected, maximumValue), navigation, () => navigation.replace('AroundTheClock'));
     };
     function chooseStart() {
         if (classic) {

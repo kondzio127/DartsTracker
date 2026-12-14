@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useMemo as useThemeMemo } from 'react';
 import { useAppTheme } from '../theme/useAppTheme';
 import { ThemeTokens } from '../theme/themes';
@@ -33,16 +34,16 @@ export default function AroundTheClockSummaryScreen({ navigation }: Props) {
     const getPlayerName = (id: string) => players.find(p => p.id === id)?.name ?? id;
 
     const handleDone = useCallback(() => {
-        resetAroundTheClock();
-        navigation.reset({
-            index: 0,
-            routes: [{ name: 'Home' }],
+        afterSave(resetAroundTheClock(), navigation, () => {
+            navigation.reset({
+                index: 0,
+                routes: [{ name: 'Home' }],
+            });
         });
     }, [resetAroundTheClock, navigation]);
 
     const handleUndoWinningDart = useCallback(() => {
-        undoAroundTheClockDart();
-        navigation.replace('AroundTheClock');
+        afterSave(undoAroundTheClockDart(), navigation, () => navigation.replace('AroundTheClock'));
     }, [undoAroundTheClockDart, navigation]);
 
     useLayoutEffect(() => {
@@ -119,8 +120,7 @@ export default function AroundTheClockSummaryScreen({ navigation }: Props) {
                 <AppButton
                     label="Play again (same players)"
                     onPress={() => {
-                        startAroundTheClock(playerIds, maxTarget);
-                        navigation.replace('AroundTheClock');
+                        afterSave(startAroundTheClock(playerIds, maxTarget), navigation, () => navigation.replace('AroundTheClock'));
                     }}
                 />
                 <AppButton label="Done" variant="ghost" onPress={handleDone} />

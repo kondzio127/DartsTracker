@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import { useAppTheme } from '../theme/useAppTheme';
 import type { ThemeTokens } from '../theme/themes';
@@ -215,8 +216,7 @@ export default function ScoreboardScreen({ navigation }: Props) {
             { text: 'Exit', style: 'destructive', onPress: () => {
                 const { kind } = getX01ConfirmationStatus();
                 if (kind === 'saving' || kind === 'recovery') return;
-                abandonMatch();
-                navigation.navigate('Home');
+                afterSave(abandonMatch(), navigation, () => navigation.navigate('Home'));
             } },
         ]);
     }, [abandonMatch, navigation, showAlert, storageLocked]);
@@ -303,7 +303,7 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const confirm = (captured: X01InputContext) => {
         const focusAtStart = focusRevision.current;
         if (!recovery && policy === 'automatic') {
-            handleResult(endTurn(captured.legId, captured));
+            afterSave(endTurn(captured.legId, captured), navigation, handleResult);
             return;
         }
         const pending = recovery ? checkConfirmation() : confirmVisit(captured);
@@ -313,13 +313,16 @@ export default function ScoreboardScreen({ navigation }: Props) {
     };
     const recordDart = (input: DetailedDartInput, captured: X01InputContext, selection?: DartboardSelection) => {
         if (!navigation.isFocused()) return;
-        const result = recordDetailedDart(input, captured);
-        if (result.outcome === 'dart-recorded' && selection) {
-            const editable = result.state.currentLegState?.turnDarts;
-            const accepted = editable?.[editable.length - 1];
-            if (accepted) setMarkers(current => new Map(current).set(accepted, selection));
-        }
-        handleResult(result);
+        const focus = focusRevision.current;
+        afterSave(recordDetailedDart(input, captured), navigation, result => {
+            if (focus !== focusRevision.current) return;
+            if (result.outcome === 'dart-recorded' && selection) {
+                const editable = result.state.currentLegState?.turnDarts;
+                const accepted = editable?.[editable.length - 1];
+                if (accepted) setMarkers(current => new Map(current).set(accepted, selection));
+            }
+            handleResult(result);
+        });
     };
     const beginSelection = () => {
         if (!context || turnLocked || method !== 'dartboard' || !focused

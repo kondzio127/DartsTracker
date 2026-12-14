@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -73,8 +74,8 @@ export default function PracticeLiveScreen({ navigation, route }: Props) {
     }, [navigation, openSessionMenu, theme.selectedSurface]);
     useFocusEffect(useCallback(() => () => {
         interaction.current++;
-        change({ type: 'pause', sessionId });
-    }, [change, sessionId]));
+        useGameStore.getState().changePractice({ type: 'pause', sessionId });
+    }, [sessionId]));
     useEffect(() => {
         if (!focused || navigated.current || data?.reviewSessionId !== sessionId) return;
         navigated.current = true;
@@ -103,12 +104,13 @@ export default function PracticeLiveScreen({ navigation, route }: Props) {
         return (observation: PracticeObservation, selection?: DartboardSelection) => {
             if (used || interaction.current !== revision || !navigation.isFocused()) return;
             used = true;
-            const result = record(context, observation);
-            if (!result) return;
-            if ((observation.kind === 'dart' && observation.landing.kind === 'number') || context.turn.dartSlot === 2) setMultiplier(1);
-            if (selection && observation.kind === 'dart' && observation.source === 'dartboard') {
-                setPoints(previous => new Map([...previous, [result.attempt.ordinal, selection] as const].slice(-6)));
-            }
+            afterSave(record(context, observation), navigation, result => {
+                if (!result) return;
+                if ((observation.kind === 'dart' && observation.landing.kind === 'number') || context.turn.dartSlot === 2) setMultiplier(1);
+                if (selection && observation.kind === 'dart' && observation.source === 'dartboard') {
+                    setPoints(previous => new Map([...previous, [result.attempt.ordinal, selection] as const].slice(-6)));
+                }
+            });
         };
     }
 
@@ -133,18 +135,18 @@ export default function PracticeLiveScreen({ navigation, route }: Props) {
         return () => {
             if (revision !== interaction.current || !navigation.isFocused()
                 || readPractice(useGameStore.getState().practice).data?.current !== displayed) return;
-            if (change({ type: 'undo', sessionId })) {
+            afterSave(change({ type: 'undo', sessionId }), navigation, () => {
                 interaction.current++;
                 setSelecting(false);
                 setMultiplier(1);
-            }
+            });
         };
     }
 
     function leave(type: 'pause' | 'abandon') {
         interaction.current++;
         setMenu(undefined);
-        if (change({ type, sessionId })) navigation.popTo('PracticeArena');
+        afterSave(change({ type, sessionId }), navigation, () => navigation.popTo('PracticeArena'));
     }
 
     if (!displayed || !writable || displayed.status !== 'active') {

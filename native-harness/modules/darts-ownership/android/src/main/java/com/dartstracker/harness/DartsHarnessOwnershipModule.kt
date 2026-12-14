@@ -94,6 +94,15 @@ class DartsHarnessOwnershipModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("DartsHarnessOwnership")
 
+    // This probe never creates evidence. Enrollment still checks vacancy under the writer lock.
+    AsyncFunction("gameplayIsNew") {
+      val context = checkNotNull(appContext.reactContext)
+      check(context.packageName == "com.dartstracker.sqliteplay.dev")
+      check((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+      val root = File(context.noBackupFilesDir.canonicalFile, namespace)
+      stat(root) == null
+    }
+
     AsyncFunction("acquire") { scenario: String, enroll: Boolean ->
       require(Regex("[a-z][a-z0-9-]{0,30}").matches(scenario))
       val context = checkNotNull(appContext.reactContext)

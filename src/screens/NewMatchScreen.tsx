@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import TextInput from '../theme/ThemedInput';
 import { useMemo as useThemeMemo } from 'react';
@@ -101,13 +102,12 @@ export default function NewMatchScreen({ navigation }: Props) {
             showAlert('Invalid start score', 'Start score must be 2 or higher (typically 301/501/701).');
             return;
         }
-        startMatch({
+        afterSave(startMatch({
             playerIds: selectedPlayerIds,
             startScore,
             bestOfLegs: formatType === 'single' ? 1 : bestOfNormalized,
             visitCompletionPolicy,
-        });
-        navigation.navigate('Scoreboard');
+        }), navigation, () => navigation.navigate('Scoreboard'));
     };
 
     const playerLabel = (id: string) => {

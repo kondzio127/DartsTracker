@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -57,10 +58,10 @@ export default function PracticeResultsScreen({ navigation, route }: Props) {
             </Card>
             {editable && <View style={practiceStyles.row}>
                 <Button label="Undo winning dart" variant="secondary" disabled={locked} style={practiceStyles.action} onPress={() => {
-                    if (change({ type: 'undo-winning', sessionId })) navigation.replace('PracticeLive', { sessionId });
+                    afterSave(change({ type: 'undo-winning', sessionId }), navigation, () => navigation.replace('PracticeLive', { sessionId }));
                 }} />
                 <Button label="Done" disabled={locked} style={practiceStyles.action} onPress={() => {
-                    if (change({ type: 'done', sessionId })) navigation.popTo('PracticeArena');
+                    afterSave(change({ type: 'done', sessionId }), navigation, () => navigation.popTo('PracticeArena'));
                 }} />
             </View>}
             <Card style={practiceStyles.card}>

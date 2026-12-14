@@ -51,10 +51,10 @@ export type RootStackParamList = {
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
-export default function RootNavigator() {
+export default function RootNavigator({ onStateChange }: { onStateChange?: () => void } = {}) {
     const theme = useAppTheme();
     return (
-        <NavigationContainer theme={{ ...DefaultTheme, dark: theme.isDark, colors: navigationColors(theme) }}>
+        <NavigationContainer onStateChange={onStateChange} theme={{ ...DefaultTheme, dark: theme.isDark, colors: navigationColors(theme) }}>
             <StatusBar style={theme.isDark ? 'light' : 'dark'} />
             <Stack.Navigator initialRouteName="Home" screenOptions={{
                 headerStyle: { backgroundColor: theme.surface },

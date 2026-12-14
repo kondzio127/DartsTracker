@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import { useMemo as useThemeMemo } from 'react';
 import { useAppTheme } from '../theme/useAppTheme';
@@ -49,11 +50,12 @@ export default function AroundTheClockScreen({ navigation }: Props) {
                     text: 'Exit',
                     style: 'destructive',
                     onPress: () => {
-                        allowRemoveRef.current = true;
-                        resetAroundTheClock();
-                        navigation.reset({
-                            index: 0,
-                            routes: [{ name: 'Home' }],
+                        afterSave(resetAroundTheClock(), navigation, () => {
+                            allowRemoveRef.current = true;
+                            navigation.reset({
+                                index: 0,
+                                routes: [{ name: 'Home' }],
+                            });
                         });
                     },
                 },

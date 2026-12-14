@@ -1,3 +1,4 @@
+import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import TextInput from '../theme/ThemedInput';
 import { useMemo as useThemeMemo } from 'react';
@@ -99,18 +100,10 @@ export default function PlayerFormScreen({ route, navigation }: Props) {
          */
         const normFlag = normalizeCountryCode(flagCode);
 
-        if (existing) {
-            updatePlayer(existing.id, {
-                name: trimmed,
-                nickname: nick,
-                flag: normFlag || undefined,
-            });
-        } else {
-            // IMPORTANT: make sure your store addPlayer supports (name, nickname, flag)
-            addPlayer(trimmed, nick, normFlag || undefined);
-        }
-
-        navigation.goBack();
+        const saved = existing
+            ? updatePlayer(existing.id, { name: trimmed, nickname: nick, flag: normFlag || undefined })
+            : addPlayer(trimmed, nick, normFlag || undefined);
+        afterSave(saved, navigation, () => navigation.goBack());
     };
 
     return (

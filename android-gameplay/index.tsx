@@ -18,8 +18,8 @@ function AndroidGameplay() {
     const theme = useAppTheme();
     const phase = useSyncExternalStore(gameplay.subscribe, gameplay.phase);
     if (phase === 'ready' || phase === 'saving') return (
-        <View style={{ flex: 1 }}>
-            <View style={{ flex: 1 }} pointerEvents={phase === 'saving' ? 'none' : 'auto'}
+        <View collapsable={false} style={{ flex: 1 }}>
+            <View collapsable={false} style={{ flex: 1 }} pointerEvents={phase === 'saving' ? 'none' : 'auto'}
                 importantForAccessibility={phase === 'saving' ? 'no-hide-descendants' : 'auto'}>
                 <RootNavigator onStateChange={gameplay.invalidate} />
             </View>

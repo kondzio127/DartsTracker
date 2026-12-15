@@ -25,11 +25,15 @@ for (const [file, data] of [['package.json', manifest], ['app.json', app]]) {
 // Resolve only the Android debug graph to the coordinator-backed screen adapter.
 fs.writeFileSync('metro.config.js', `
 const config = require('expo/metro-config').getDefaultConfig(__dirname);
+const path = require('node:path');
+const legacy = path.join(__dirname, 'src/store/gameStore.ts');
 config.resolver.resolveRequest = (context, name, platform) => {
-    if (platform === 'android' && /\\/store\\/gameStore$/.test(name)) {
-        return { type: 'sourceFile', filePath: require('path').join(__dirname, 'android-gameplay/store.ts') };
+    const resolved = context.resolveRequest(context, name, platform);
+    if (resolved.type === 'sourceFile' && path.relative(legacy, resolved.filePath) === '') {
+        if (platform !== 'android') throw Error('SQLite gameplay requires the Android debug build');
+        return { type: 'sourceFile', filePath: path.join(__dirname, 'android-gameplay/store.ts') };
     }
-    return context.resolveRequest(context, name, platform);
+    return resolved;
 };
 module.exports = config;
 `);

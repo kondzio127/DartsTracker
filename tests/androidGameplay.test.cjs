@@ -7,7 +7,7 @@ const { createGameplay } = require('../build/engine-tests/android-gameplay/contr
 const { openFreshGameDatabase } = require('../build/engine-tests/src/database/freshGameDatabase.js');
 const { capturePracticeInput } = require('../build/engine-tests/src/application/practiceOperations.js');
 
-async function app(t) {
+async function app(t, configure = () => {}) {
   t.after(() => owner?.close());
   const path = join(require('node:fs').realpathSync.native(dirname(fixture(t).path)), 'game.db');
   let record = { state: 'new', path }, serial = 0, owner, game;
@@ -23,6 +23,7 @@ async function app(t) {
     await owner?.close();
     game = createGameplay(async () => {
       owner = await openFreshGameDatabase({ path, binding, metadata: { id: () => 'id-' + ++serial, now: () => now } });
+      configure(owner.coordinator);
       return owner;
     });
     await game.start();
@@ -37,6 +38,57 @@ async function app(t) {
   const playerIds = [read().players[0].id];
   return { read, playerIds, restart, invalidate: () => game.invalidate() };
 }
+
+test('Back during a dispatched dart pauses only the same session after reconciliation', async t => {
+  let release;
+  let reached;
+  const held = new Promise(resolve => { release = resolve; });
+  const committed = new Promise(resolve => { reached = resolve; });
+  const { read, playerIds, invalidate, restart } = await app(t, c => {
+    const submit = c.submit;
+    c.submit = async (command, lease) => {
+      const result = await submit(command, lease);
+      if (command.command.kind === 'record') {
+        reached();
+        await held;
+      }
+      return result;
+    };
+  });
+  await read().changePractice({ type: 'start', playerIds });
+  const displayed = read().practice.current;
+  const input = capturePracticeInput(displayed);
+  const dart = read().recordPracticeAttempt(input, quick(true));
+  await committed;
+  assert.equal(read().practice.current, displayed);
+  assert.equal(await read().recordPracticeAttempt(input, quick(true)), undefined);
+  invalidate();
+  const pause = read().changePractice({ type: 'pause', sessionId: displayed.id });
+  release();
+  assert.ok(await dart);
+  assert.ok(await pause);
+  await restart();
+  assert.equal(read().practice.current.status, 'paused');
+  assert.equal(read().practice.current.attempts.length, 1);
+});
+
+test('Standard practice reads its archive only when a command changes archived rows', async t => {
+  const reads = [];
+  const { read, playerIds } = await app(t, c => {
+    const load = c.loadHistory;
+    c.loadHistory = request => { reads.push(request.domain); return load(request); };
+  });
+  assert.deepEqual(reads, ['x01', 'classic', 'standard-practice']);
+  reads.length = 0;
+  await read().changePractice({ type: 'start', playerIds });
+  for (let i = 0; i < 20; i++) {
+    assert.ok(await read().recordPracticeAttempt(capturePracticeInput(read().practice.current), quick(true)));
+  }
+  assert.deepEqual(reads, ['standard-practice']);
+  assert.ok(await read().changePractice({ type: 'done', sessionId: read().practice.reviewSessionId }));
+  assert.deepEqual(reads, ['standard-practice']);
+  assert.equal(read().practice.history.length, 1);
+});
 
 test('Android projection guards input and restores Manual checkout, Undo, player history and edits', async t => {
   const { read, playerIds, restart, invalidate } = await app(t);

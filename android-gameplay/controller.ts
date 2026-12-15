@@ -18,6 +18,7 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
     let runtime: Runtime | undefined;
     let phase: Phase = 'starting';
     let busy = false;
+    let pauseAfterSave: { sessionId: string; resolve(saved: boolean): void } | undefined;
     let view: ReturnType<typeof project> | undefined;
     const listeners = new Set<() => void>();
     function publish(next: Phase) {
@@ -35,7 +36,7 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
         busy = true;
         const previous = phase;
         const retry = phase === 'retry';
-        const started = Date.now();
+        const started = performance.now();
         publish(action ? 'saving' : 'recovering');
         try {
             let result: CoordinatorResult;
@@ -56,6 +57,7 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
                 result = action ? await c.submit(action, lease)
                     : retry ? await c.retryPending() : await c.recover();
             }
+            const reconciled = performance.now();
             const c = runtime.coordinator;
             if (result.status === 'retryable') {
                 publish('retry');
@@ -86,14 +88,27 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
             }
             const history = await histories(data, action);
             view = project(data, history);
-            console.info('SQLite gameplay', action?.command.kind ?? 'open/recover', result.status, revision, Date.now() - started);
+            console.info('SQLite gameplay', action?.command.kind ?? 'open/recover', result.status, revision,
+                'reconciled ms', Math.round(reconciled - started), 'ready ms', Math.round(performance.now() - started));
             publish('ready');
             return result.status === 'committed';
         } catch (error) {
             console.info('SQLite unavailable', String(error));
             publish('locked');
             return false;
-        } finally { busy = false; }
+        } finally {
+            busy = false;
+            const pause = pauseAfterSave;
+            pauseAfterSave = undefined;
+            if (pause) {
+                // Blur may arrive after a dart has dispatched. Rebind only the pause
+                // to the verified revision of the same unfinished session.
+                const screen = view?.screen;
+                if (phase === 'ready' && screen) {
+                    void screen.changePractice({ type: 'pause', sessionId: pause.sessionId }).then(pause.resolve);
+                } else pause.resolve(false);
+            }
+        }
     }
 
     // With a single writer, unchanged archives can be retained across draft darts.
@@ -102,12 +117,18 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
         const old = view;
         const result = old ? { ...old.history } : { matches: [], practiceSessions: [], classicSessions: [] };
         const domains = ['x01', 'classic', 'standard-practice'] as const;
+        if (old && action && data.revision === old.data.revision) return old.history;
         for (const domain of domains) {
             if (old && action && data.revision === old.data.revision + 1) {
                 if (domain !== action.domain) continue;
                 if (domain === 'classic' && old.data.classic?.completedSessionId === data.classic?.completedSessionId) continue;
-                if (domain === 'standard-practice' && old.data.activePractice.current?.id === data.activePractice.current?.id
-                    && old.data.activePractice.review?.id === data.activePractice.review?.id) continue;
+                if (action.domain === 'standard-practice') {
+                    const kind = action.command.kind;
+                    const changed = kind === 'abandon' || kind === 'undo-winning'
+                        || (kind === 'start' && !!old.data.activePractice.current)
+                        || (kind === 'record' && !!data.activePractice.review);
+                    if (!changed) continue;
+                }
                 if (domain === 'x01' && data.activeX01 && old.data.activeX01?.context.legId === data.activeX01.context.legId
                     && action.command.kind !== 'delete-match') continue;
             }
@@ -189,7 +210,13 @@ export function createGameplay(open: (enroll: boolean) => Promise<Runtime | null
                         ({ kind: 'start', sessionId: id(), now, playerIds: command.playerIds, replace: token })));
                 }
                 if (!token || token.sessionId !== command.sessionId || kind === 'start') return false;
-                if (kind === 'pause' && standard.current?.status !== 'active') return false;
+                if (kind === 'pause') {
+                    if (standard.current?.status !== 'active' || view?.state !== state) return false;
+                    if (busy && phase === 'saving') {
+                        if (pauseAfterSave) return false;
+                        return new Promise(resolve => { pauseAfterSave = { sessionId: command.sessionId, resolve }; });
+                    }
+                }
                 return send(c.prepare('standard-practice', revision, ({ now }) => kind === 'abandon'
                     ? { kind, context: token, now } : { kind, context: token }));
             },

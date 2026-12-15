@@ -19,10 +19,17 @@ function AndroidGameplay() {
     const phase = useSyncExternalStore(gameplay.subscribe, gameplay.phase);
     if (phase === 'ready' || phase === 'saving') return (
         <View style={{ flex: 1 }}>
-            <RootNavigator onStateChange={gameplay.invalidate} />
-            {phase === 'saving' && <View style={[StyleSheet.absoluteFill, { justifyContent: 'flex-end' }]}>
-                <Text accessibilityLiveRegion="polite" style={{ backgroundColor: theme.surface, color: theme.foreground,
-                    textAlign: 'center', padding: 6 }}>Saving…</Text>
+            <View style={{ flex: 1 }} pointerEvents={phase === 'saving' ? 'none' : 'auto'}
+                importantForAccessibility={phase === 'saving' ? 'no-hide-descendants' : 'auto'}>
+                <RootNavigator onStateChange={gameplay.invalidate} />
+            </View>
+            {phase === 'saving' && <View onStartShouldSetResponder={() => true}
+                style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#0004' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 8,
+                    backgroundColor: theme.surface, padding: 12 }}>
+                    <ActivityIndicator color={theme.accent} />
+                    <Text accessibilityLiveRegion="polite" style={{ color: theme.foreground }}>Saving. Input paused.</Text>
+                </View>
             </View>}
         </View>
     );

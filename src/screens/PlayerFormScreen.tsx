@@ -8,7 +8,8 @@ import Text from '../theme/ThemedText';
 import ThemedCard from '../theme/ThemedCard';
 // src/screens/PlayerFormScreen.tsx
 import React, { useMemo, useState } from 'react';
-import { View, Modal, FlatList, Pressable, SafeAreaView, StyleSheet } from 'react-native';
+import { View, Modal, FlatList, Pressable, StyleSheet } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/RootNavigator';
 import { useGameStore } from '../store/gameStore';

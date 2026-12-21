@@ -1,5 +1,5 @@
 import React, { useSyncExternalStore } from 'react';
-import { ActivityIndicator, Text, View, StyleSheet } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { registerRootComponent } from 'expo';
 import RootNavigator from '../src/navigation/RootNavigator';
 import { useAppTheme } from '../src/theme/useAppTheme';
@@ -17,28 +17,35 @@ const messages = {
 function AndroidGameplay() {
     const theme = useAppTheme();
     const phase = useSyncExternalStore(gameplay.subscribe, gameplay.phase);
+    const pending = useSyncExternalStore(gameplay.subscribe, gameplay.pending);
+    const failure = useSyncExternalStore(gameplay.subscribe, gameplay.failure);
+    const retry = useSyncExternalStore(gameplay.subscribe, gameplay.canRetry);
+    const discard = useSyncExternalStore(gameplay.subscribe, gameplay.canDiscard);
+    const full = useSyncExternalStore(gameplay.subscribe, gameplay.full);
+    // Saving never covers the screen. Scoring controls disable themselves only while a
+    // leg or match result is confirming, or the bounded queue is full (backpressure).
     if (phase === 'ready' || phase === 'saving') return (
         <View collapsable={false} style={{ flex: 1 }}>
-            <View collapsable={false} style={{ flex: 1 }} pointerEvents={phase === 'saving' ? 'none' : 'auto'}
-                importantForAccessibility={phase === 'saving' ? 'no-hide-descendants' : 'auto'}>
-                <RootNavigator onStateChange={gameplay.invalidate} />
-            </View>
-            {phase === 'saving' && <View onStartShouldSetResponder={() => true}
-                style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#0004' }]}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 8,
-                    backgroundColor: theme.surface, padding: 12 }}>
-                    <ActivityIndicator color={theme.accent} />
-                    <Text accessibilityLiveRegion="polite" style={{ color: theme.foreground }}>Saving. Input paused.</Text>
-                </View>
+            <RootNavigator onStateChange={gameplay.invalidate} />
+            {pending > 0 && <View pointerEvents="none" testID="sqlite-pending"
+                style={{ position: 'absolute', top: 6, alignSelf: 'center', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2,
+                    backgroundColor: full ? theme.accent : theme.surface }}>
+                <Text accessibilityLiveRegion="polite" style={{ color: full ? theme.onAccent : theme.foreground, fontSize: 11 }}>
+                    {full ? 'Saving… wait' : 'Saving ' + pending + '…'}</Text>
             </View>}
         </View>
     );
     return (
         <View style={{ flex: 1, justifyContent: 'center', padding: 24, gap: 16, backgroundColor: theme.background }}>
-            <Text accessibilityRole="alert" style={{ color: theme.foreground, textAlign: 'center' }}>{messages[phase]}</Text>
-            {phase === 'starting' || phase === 'recovering' ? <ActivityIndicator color={theme.accent} /> :
+            <Text accessibilityRole="alert" style={{ color: theme.foreground, textAlign: 'center' }}>{failure ?? messages[phase]}</Text>
+            {pending > 0 && <Text style={{ color: theme.foreground, textAlign: 'center' }}>
+                {pending} operation{pending === 1 ? '' : 's'} awaiting resolution.</Text>}
+            {retry && <Button label="Retry unsaved work" onPress={() => gameplay.retryUnsaved()} />}
+            {discard && <Button label="Discard all unsaved work"
+                onPress={() => { if (gameplay.discardUnsaved()) void gameplay.start(); }} />}
+            {!retry && !(discard && failure) && (phase === 'starting' || phase === 'recovering' ? <ActivityIndicator color={theme.accent} /> :
                 <Button label={phase === 'fresh' ? 'Initialize SQLite' : phase === 'retry' ? 'Retry operation' : 'Check again'}
-                    onPress={() => { void (phase === 'fresh' ? gameplay.initialize() : gameplay.start()); }} />}
+                    onPress={() => { void (phase === 'fresh' ? gameplay.initialize() : gameplay.start()); }} />)}
         </View>
     );
 }

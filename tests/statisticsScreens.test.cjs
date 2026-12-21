@@ -25,9 +25,11 @@ try {
       ...React,
       useMemo: calculate => calculate(),
       useState: initial => [screenStateIndex++ === 1 ? comparison : initial, () => {}],
+      useSyncExternalStore: () => ({kind: 'idle'}),
       useLayoutEffect: () => {},
       useCallback: callback => callback,
     };
+    if (id === 'react-native-safe-area-context') return {SafeAreaView: 'View'};
     if (id === 'react-native') return {
       View: 'View', Text: 'Text', FlatList: 'FlatList', Pressable: 'Pressable', ScrollView: 'ScrollView',
       StyleSheet: { create: styles => styles },
@@ -93,4 +95,33 @@ test('Player Stats labels partial samples and hides comparison deltas when only 
   assert.deepEqual(result.slice(result.indexOf('Didn’t start'), result.indexOf('Didn’t start') + 2), ['Didn’t start', '—']);
   const notStarted = result.indexOf('Not-started win %');
   assert.deepEqual(result.slice(notStarted, notStarted + 4), ['Not-started win %', '—', '—', '—']);
+});
+
+test('Only the exact immediate checkout route offers Undo and Done expires it', async () => {
+  const calls = [];
+  const ticket = {matchId:'m', legId:'l', visitId:'win', final:true};
+  game.checkout = ticket;
+  game.dismissCheckout = arg => { assert.equal(arg, ticket); game.checkout = undefined; };
+  game.undoCheckout = async arg => { assert.equal(arg, ticket); return false; };
+  const navigation = { isFocused: () => true, reset: x => calls.push(x), replace: () => assert.fail('failed correction navigated') };
+  const actions = visitId => {
+    screenStateIndex = 2;
+    const tree = MatchSummary({route: {params:{matchId:'m', visitId}}, navigation});
+    const buttons = {};
+    function walk(node) {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!React.isValidElement(node)) return;
+      if (node.props.label) buttons[node.props.label] = node.props.onPress;
+      walk(node.props.children);
+    }
+    walk(tree);
+    return buttons;
+  };
+  assert.equal(actions('older')['Undo Last Dart'], undefined);
+  assert.equal(actions(undefined)['Undo Last Dart'], undefined);
+  const currentActions = actions('win');
+  await currentActions['Undo Last Dart']();
+  currentActions.Done();
+  assert.equal(calls[0].routes[0].name, 'Home');
+  assert.equal(actions('win')['Undo Last Dart'], undefined);
 });

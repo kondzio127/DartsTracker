@@ -54,7 +54,7 @@ export interface Publication {
 }
 
 const inputKinds: Partial<Record<CommandDomain, readonly string[]>> = {
-    x01: ['record-dart', 'end-visit', 'confirm-visit', 'undo-dart', 'reopen-visit', 'clear-visit'],
+    x01: ['record-dart', 'end-visit', 'confirm-visit', 'undo-dart', 'reopen-visit', 'clear-visit', 'undo-visit', 'record-visit', 'undo-checkout'],
     classic: ['dart', 'undo'],
     'standard-practice': ['record', 'undo', 'undo-winning'],
 };
@@ -343,6 +343,10 @@ export function createPersistenceCoordinator(ports: PersistencePorts, journal: P
             if (historyTickets.get(captured.domain) !== ticket || !admit(result.revision)) return false;
             publication = { ...publication, histories: { ...publication.histories, [captured.domain]: result } };
             return true;
+        },
+        /** Read-only: the durable acknowledgement of this exact command, if any. Never executes it. */
+        acknowledged(input: GameCommand): Promise<Acknowledgement | 'conflict' | null> {
+            return enqueue(async () => journal.findAcknowledged ? journal.findAcknowledged(readCommand(commandBytes(input))) : null);
         },
         recover() { return enqueue<CoordinatorResult>(() => disposed ? Promise.resolve({ status: 'blocked' }) : observePending(false)); },
         retryPending() { return enqueue<CoordinatorResult>(() => disposed ? Promise.resolve({ status: 'blocked' }) : observePending(true)); },

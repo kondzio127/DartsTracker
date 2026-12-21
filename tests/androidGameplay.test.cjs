@@ -6,6 +6,7 @@ const { dart, quick, now } = require('./helpers/persistence.cjs');
 const { createGameplay } = require('../build/engine-tests/android-gameplay/controller.js');
 const { openFreshGameDatabase } = require('../build/engine-tests/src/database/freshGameDatabase.js');
 const { capturePracticeInput } = require('../build/engine-tests/src/application/practiceOperations.js');
+const { MAX_PENDING } = require('../build/engine-tests/android-gameplay/controller.js');
 
 async function app(t, configure = () => {}) {
   t.after(() => owner?.close());
@@ -19,7 +20,9 @@ async function app(t, configure = () => {}) {
       return true;
     },
   };
-  async function restart() {
+  // An orderly restart (pause, exit) first saves accepted input. kill() models abrupt termination.
+  async function restart(abrupt = false) {
+    if (!abrupt) await game?.flush();
     await owner?.close();
     game = createGameplay(async () => {
       owner = await openFreshGameDatabase({ path, binding, metadata: { id: () => 'id-' + ++serial, now: () => now } });
@@ -36,7 +39,8 @@ async function app(t, configure = () => {}) {
   await adding;
   assert.equal(read().players.length, 1);
   const playerIds = [read().players[0].id];
-  return { read, playerIds, restart, invalidate: () => game.invalidate() };
+  return { read, playerIds, restart, kill: () => restart(true), game: () => game, flush: () => game.flush(),
+    invalidate: () => game.invalidate() };
 }
 
 test('Back during a dispatched dart pauses only the same session after reconciliation', async t => {
@@ -44,7 +48,7 @@ test('Back during a dispatched dart pauses only the same session after reconcili
   let reached;
   const held = new Promise(resolve => { release = resolve; });
   const committed = new Promise(resolve => { reached = resolve; });
-  const { read, playerIds, invalidate, restart } = await app(t, c => {
+  const { read, playerIds, invalidate, restart, game } = await app(t, c => {
     const submit = c.submit;
     c.submit = async (command, lease) => {
       const result = await submit(command, lease);
@@ -60,7 +64,10 @@ test('Back during a dispatched dart pauses only the same session after reconcili
   const input = capturePracticeInput(displayed);
   const dart = read().recordPracticeAttempt(input, quick(true));
   await committed;
-  assert.equal(read().practice.current, displayed);
+  // Changed 2.6c.3 requirement: the working projection shows the dart before acknowledgement.
+  assert.notEqual(read().practice.current, displayed);
+  assert.equal(read().practice.current.attempts.length, 1);
+  assert.equal(game().pending(), 1);
   assert.equal(await read().recordPracticeAttempt(input, quick(true)), undefined);
   invalidate();
   const pause = read().changePractice({ type: 'pause', sessionId: displayed.id });
@@ -74,7 +81,7 @@ test('Back during a dispatched dart pauses only the same session after reconcili
 
 test('Standard practice reads its archive only when a command changes archived rows', async t => {
   const reads = [];
-  const { read, playerIds } = await app(t, c => {
+  const { read, playerIds, game } = await app(t, c => {
     const load = c.loadHistory;
     c.loadHistory = request => { reads.push(request.domain); return load(request); };
   });
@@ -82,8 +89,10 @@ test('Standard practice reads its archive only when a command changes archived r
   reads.length = 0;
   await read().changePractice({ type: 'start', playerIds });
   for (let i = 0; i < 20; i++) {
+    if (game().pending() >= MAX_PENDING) await game().flush();
     assert.ok(await read().recordPracticeAttempt(capturePracticeInput(read().practice.current), quick(true)));
   }
+  await game().flush();
   assert.deepEqual(reads, ['standard-practice']);
   assert.ok(await read().changePractice({ type: 'done', sessionId: read().practice.reviewSessionId }));
   assert.deepEqual(reads, ['standard-practice']);
@@ -123,7 +132,7 @@ test('Android projection guards input and restores Manual checkout, Undo, player
 });
 
 test('Classic and Standard restoration, history, multiplayer, detailed and Quick evidence, winning Undo', async t => {
-  const { read, playerIds, restart, invalidate } = await app(t);
+  const { read, playerIds, restart, invalidate, game } = await app(t);
   await read().startAroundTheClock(playerIds, 1);
   await read().registerAroundTheClockDart(false);
   await restart();
@@ -135,7 +144,10 @@ test('Classic and Standard restoration, history, multiplayer, detailed and Quick
   await read().addPlayer('Ben');
   const both = read().players.map(p => p.id);
   await read().changePractice({ type: 'start', playerIds: both });
-  const attempt = value => read().recordPracticeAttempt(capturePracticeInput(read().practice.current), value);
+  const attempt = async value => {
+    if (game().pending() >= MAX_PENDING) await game().flush();
+    return read().recordPracticeAttempt(capturePracticeInput(read().practice.current), value);
+  };
   await attempt(dart(1));
   await attempt(quick(true));
   await attempt(quick(true));

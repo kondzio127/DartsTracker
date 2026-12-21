@@ -43,6 +43,20 @@ const markerInk = '#17202a';
 const markerPaper = '#fff7dd';
 const numberFont = Platform.select({ android: 'sans-serif', ios: 'Helvetica Neue', default: 'system-ui' });
 
+// Android SVG text rounds sub-unit font metrics, displacing glyphs in this
+// unit-radius viewBox. Lay text out at 100x and scale the group back down.
+const textScale = 100;
+function BoardText({ x, y, size, weight, fill, children }: {
+    x: number; y: number; size: number; weight: '700' | '800'; fill: string; children: React.ReactNode;
+}) {
+    return (
+        <G transform={`scale(${1 / textScale})`}>
+            <SvgText x={x * textScale} y={(y + size * 0.355) * textScale} fill={fill} fontFamily={numberFont}
+                fontSize={size * textScale} fontWeight={weight} textAnchor="middle">{children}</SvgText>
+        </G>
+    );
+}
+
 function wedgePath(inner: number, outer: number, start: number, end: number) {
     const a = boardPoint(outer, start);
     const b = boardPoint(outer, end);
@@ -171,10 +185,7 @@ const BoardFace = React.memo(function BoardFace({ recommendationTarget }: { reco
                 <Path d={wirePath} fill="none" stroke={boardColors.wire} strokeWidth={0.008} strokeLinecap="round" />
             </G>
             {boardLabels.map(({ segment, x, y }) => (
-                <SvgText key={segment} x={x} y={y + 0.033} fill={boardColors.cream}
-                    fontFamily={numberFont} fontSize={0.093} fontWeight="700" textAnchor="middle">
-                    {segment}
-                </SvgText>
+                <BoardText key={segment} x={x} y={y} size={0.093} weight="700" fill={boardColors.cream}>{segment}</BoardText>
             ))}
         </>
     );
@@ -416,10 +427,7 @@ export default function VisualDartboard({
                             <G key={index} testID={`dartboard-marker-${index + 1}`}>
                                 <Circle cx={badge.x} cy={badge.y} r={markerBadgeRadius}
                                     fill={markerInk} stroke={markerPaper} strokeWidth={0.006} />
-                                <SvgText x={badge.x} y={badge.y + 0.025} fontFamily={numberFont}
-                                    fontSize={0.074} fontWeight="800" fill={markerPaper} textAnchor="middle">
-                                    {index + 1}
-                                </SvgText>
+                                <BoardText x={badge.x} y={badge.y} size={0.074} weight="800" fill={markerPaper}>{index + 1}</BoardText>
                             </G>
                         ))}
                     </G>

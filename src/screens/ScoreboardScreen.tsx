@@ -96,11 +96,61 @@ function pressStart(capture: () => void): Pick<PressableProps, 'onTouchStart' | 
     } : { onTouchStart: capture };
 }
 
+// Each touch is one physical gesture, so a tap that lands before the previous dart renders
+// is distinguishable from a repeated submission of an old context.
+const withGesture = (captured: X01InputContext | undefined) => captured && { ...captured, gesture: {} };
+
+type KeyHandler = (key: string, landing: DartLanding, event: GestureResponderEvent) => void;
+// The keypad depends only on the multiplier and lock state. Stable handlers keep it from
+// re-rendering on every dart.
+const Keypad = React.memo(function Keypad({ multiplier, locked, styles, theme, accent, onKeyTouch, onKey }: {
+    multiplier: DartMultiplier; locked: boolean; styles: ReturnType<typeof createStyles>; theme: ThemeTokens; accent: string;
+    onKeyTouch: (key: string) => void; onKey: KeyHandler;
+}) {
+    return (
+        <>
+            {numberRows.map((row, idx) => (
+                <View key={idx} style={styles.padRow}>
+                    {row.map(n => (
+                        <Pressable
+                            key={n}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Score ${n}`}
+                            {...pressStart(() => onKeyTouch(`number-${n}`))}
+                            onPress={event => onKey(`number-${n}`, { kind: 'number', segment: n, multiplier }, event)}
+                            style={({ pressed }) => [styles.key, locked && styles.keyDisabled, { borderColor: multiplier === 1 ? theme.border : accent }, pressed && !locked ? { opacity: 0.85 } : null]}
+                            disabled={locked}
+                        >
+                            <Text style={[styles.keyTop, locked && styles.keyTextDisabled]}>{n}</Text>
+                            <Text style={[styles.keyBottom, locked && styles.keyTextDisabled]}>{computeDartScore(n, multiplier)}</Text>
+                        </Pressable>
+                    ))}
+                </View>
+            ))}
+
+            <View style={styles.padRow}>
+                <Pressable accessibilityRole="button" accessibilityLabel="25"
+                    {...pressStart(() => onKeyTouch('outer-bull'))} onPress={event => onKey('outer-bull', { kind: 'bull', multiplier: 1 }, event)}
+                    style={({ pressed }) => [styles.key, styles.key25, locked && styles.keyDisabled, pressed && !locked ? { opacity: 0.85 } : null]} disabled={locked}>
+                    <Text style={[styles.keyTop, { color: locked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
+                    <Text style={[styles.keyBottom, { color: locked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel="Bull"
+                    {...pressStart(() => onKeyTouch('bull'))} onPress={event => onKey('bull', { kind: 'bull', multiplier: 2 }, event)}
+                    style={({ pressed }) => [styles.key, styles.keyBull, locked && styles.keyDisabled, pressed && !locked ? { opacity: 0.85 } : null]} disabled={locked}>
+                    <Text style={[styles.keyTop, { color: locked ? theme.disabledForeground : theme.onDanger }]}>BULL</Text>
+                    <Text style={[styles.keyBottom, { color: locked ? theme.disabledForeground : theme.onDanger }]}>50</Text>
+                </Pressable>
+            </View>
+        </>
+    );
+});
+
 function isUnpairedPointerClick(event: GestureResponderEvent) {
     return Platform.OS === 'web' && (event.nativeEvent as unknown as MouseEvent).detail > 0;
 }
 
-export default function ScoreboardScreen({ navigation }: Props) {
+export default function ScoreboardScreen({ navigation, route }: Props) {
     const { fontScale } = useWindowDimensions();
     const theme = useAppTheme();
     const styles = useMemo(() => createStyles(theme), [theme]);
@@ -111,6 +161,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const legWins = useGameStore(s => s.currentLegWins);
     const players = useGameStore(s => s.players);
     const recordDetailedDart = useGameStore(s => s.recordDetailedDart);
+    const checkout = useGameStore(s => s.checkout);
+    const undoCheckout = useGameStore(s => s.undoCheckout);
     const undoDart = useGameStore(s => s.undoDart);
     const endTurn = useGameStore(s => s.endTurn);
     const confirmVisit = useGameStore(s => s.confirmX01Visit);
@@ -120,9 +172,9 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const abandonMatch = useGameStore(s => s.abandonMatch);
 
     const [multiplier, setMultiplier] = useState<DartMultiplier>(1);
-    const [method, setMethod] = useState<InputMethod>('keypad');
-    const [mode, setMode] = useState<DartboardInputMode>('direct');
-    const [highlightTarget, setHighlightTarget] = useState(false);
+    const [method, setMethod] = useState<InputMethod>(route?.params?.method ?? 'keypad');
+    const [mode, setMode] = useState<DartboardInputMode>(route?.params?.mode ?? 'direct');
+    const [highlightTarget, setHighlightTarget] = useState(route?.params?.highlightTarget ?? false);
     const [guideFocused, setGuideFocused] = useState(false);
     const [selecting, setSelecting] = useState(false);
     const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -164,7 +216,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
     const recovery = confirmationStatus.kind === 'recovery';
     const storageLocked = saving || recovery;
     const turnLocked = !context || storageLocked || dartsLeft === 0 || currentLegState?.turnStatus !== 'IN_PROGRESS';
-    const canUndo = !storageLocked && (turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0);
+    const previousLeg = checkout && !checkout.final && checkout.matchId === matchId ? checkout : undefined;
+    const canUndo = !storageLocked && (!!previousLeg || turnDarts.length > 0 || (currentLegState?.visits.length ?? 0) > 0);
     const activeWins = legWins[currentPlayerId ?? ''] ?? 0;
     const activeAverage = currentLegState && currentPlayerId ? getLegAverage(currentLegState, currentPlayerId).toFixed(1) : '0.0';
 
@@ -231,6 +284,24 @@ export default function ScoreboardScreen({ navigation }: Props) {
         });
     }, [navigation, confirmExit, storageLocked, theme.foreground, theme.disabledForeground]);
 
+    // Keypad handlers read the latest render through refs, with the same checks as capturePress.
+    const live = useRef({ context, revision });
+    live.current = { context, revision };
+    const pushRef = useRef<(landing: DartLanding, captured: X01InputContext) => void>(() => undefined);
+    const onKeyTouch = useCallback((key: string) => {
+        scoringPress.current = { key, context: withGesture(live.current.context), revision: live.current.revision, focus: focusRevision.current };
+    }, []);
+    const onKey = useCallback<KeyHandler>((key, landing, event) => {
+        const press = scoringPress.current;
+        scoringPress.current = null;
+        if (!press && isUnpairedPointerClick(event)) return;
+        const { context: shown, revision: rendered } = live.current;
+        const captured = press ? press.context : shown;
+        if (!captured || rendered !== latestRevision.current || !navigation.isFocused()) return;
+        if (press && (press.key !== key || press.revision !== rendered || press.focus !== focusRevision.current)) return;
+        pushRef.current(landing, captured);
+    }, [navigation]);
+
     if (!currentMatch || !currentLegState || !currentPlayerId) {
         return (
             <View style={styles.center}>
@@ -242,8 +313,13 @@ export default function ScoreboardScreen({ navigation }: Props) {
 
     const handleResult = (result: X01InputResult) => {
         if (result.outcome === 'match-completed' && result.matchId && summaryShown.current !== result.matchId) {
+            const match = result.state.matches.find(item => item.id === result.matchId);
+            const leg = match?.legs[match.legs.length - 1];
+            const visit = leg?.visits[leg.visits.length - 1];
+            if (!visit?.isCheckout) return;
             summaryShown.current = result.matchId;
-            navigation.replace('MatchSummary', { matchId: result.matchId });
+            navigation.replace('MatchSummary', { matchId: result.matchId, visitId: visit.id,
+                scoring: { method, mode, highlightTarget } });
         }
     };
     const cancelPending = () => {
@@ -315,7 +391,7 @@ export default function ScoreboardScreen({ navigation }: Props) {
         if (!navigation.isFocused()) return;
         const focus = focusRevision.current;
         afterSave(recordDetailedDart(input, captured), navigation, result => {
-            if (focus !== focusRevision.current) return;
+            if (!result || focus !== focusRevision.current) return;
             if (result.outcome === 'dart-recorded' && selection) {
                 const editable = result.state.currentLegState?.turnDarts;
                 const accepted = editable?.[editable.length - 1];
@@ -328,9 +404,10 @@ export default function ScoreboardScreen({ navigation }: Props) {
         if (!context || turnLocked || method !== 'dartboard' || !focused
             || !navigation.isFocused() || revision !== latestRevision.current) return null;
         const focusAtStart = focusRevision.current;
+        const gesture = withGesture(context)!;
         return singleDartSubmission(({ input, selection }) => {
             if (revision === latestRevision.current && focusAtStart === focusRevision.current) {
-                recordDart(input, context, selection);
+                recordDart(input, gesture, selection);
             }
         });
     };
@@ -338,9 +415,10 @@ export default function ScoreboardScreen({ navigation }: Props) {
         recordDart({ kind: 'dart', source: 'keypad', landing }, captured);
         setMultiplier(1);
     };
+    pushRef.current = pushKeypadDart;
     const capturePress = (key: string, submit: (captured: X01InputContext) => void) => ({
         ...pressStart(() => {
-            scoringPress.current = { key, context, revision, focus: focusRevision.current };
+            scoringPress.current = { key, context: withGesture(context), revision, focus: focusRevision.current };
         }),
         onPress: (event: GestureResponderEvent) => {
             const press = scoringPress.current;
@@ -360,10 +438,14 @@ export default function ScoreboardScreen({ navigation }: Props) {
         }
         if (!press && (whole || isUnpairedPointerClick(event))) return;
         const captured = press ? press.context : context;
-        undoPress.current = whole ? { context: captured, held: true, revision, focus: focusRevision.current } : null;
+        undoPress.current = whole ? { context: withGesture(captured), held: true, revision, focus: focusRevision.current } : null;
         if (revision !== latestRevision.current || (press && (press.revision !== revision || press.focus !== focusRevision.current))) return;
         cancelPending();
-        if (captured && navigation.isFocused()) undoDart(captured, whole);
+        if (captured && navigation.isFocused()) {
+            if (previousLeg) {
+                if (!whole && captured.legSnapshot === currentLegState) void undoCheckout(previousLeg);
+            } else undoDart(captured, whole);
+        }
     };
 
     const accent = multiplierColor(multiplier, theme);
@@ -472,38 +554,8 @@ export default function ScoreboardScreen({ navigation }: Props) {
                             })}
                         </View>
 
-                        {numberRows.map((row, idx) => (
-                            <View key={idx} style={styles.padRow}>
-                                {row.map(n => (
-                                    <Pressable
-                                        key={n}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`Score ${n}`}
-                                        {...capturePress(`number-${n}`, captured => pushKeypadDart({ kind: 'number', segment: n, multiplier }, captured))}
-                                        style={({ pressed }) => [styles.key, turnLocked && styles.keyDisabled, { borderColor: multiplier === 1 ? theme.border : accent }, pressed && !turnLocked ? { opacity: 0.85 } : null]}
-                                        disabled={turnLocked}
-                                    >
-                                        <Text style={[styles.keyTop, turnLocked && styles.keyTextDisabled]}>{n}</Text>
-                                        <Text style={[styles.keyBottom, turnLocked && styles.keyTextDisabled]}>{computeDartScore(n, multiplier)}</Text>
-                                    </Pressable>
-                                ))}
-                            </View>
-                        ))}
-
-                        <View style={styles.padRow}>
-                            <Pressable accessibilityRole="button" accessibilityLabel="25"
-                                {...capturePress('outer-bull', captured => pushKeypadDart({ kind: 'bull', multiplier: 1 }, captured))}
-                                style={({ pressed }) => [styles.key, styles.key25, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
-                                <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
-                                <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onSuccess }]}>25</Text>
-                            </Pressable>
-                            <Pressable accessibilityRole="button" accessibilityLabel="Bull"
-                                {...capturePress('bull', captured => pushKeypadDart({ kind: 'bull', multiplier: 2 }, captured))}
-                                style={({ pressed }) => [styles.key, styles.keyBull, turnLocked && styles.keyDisabled, pressed && !turnLocked ? { opacity: 0.85 } : null]} disabled={turnLocked}>
-                                <Text style={[styles.keyTop, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>BULL</Text>
-                                <Text style={[styles.keyBottom, { color: turnLocked ? theme.disabledForeground : theme.onDanger }]}>50</Text>
-                            </Pressable>
-                        </View>
+                        <Keypad multiplier={multiplier} locked={turnLocked} styles={styles} theme={theme} accent={accent}
+                            onKeyTouch={onKeyTouch} onKey={onKey} />
                     </View>
                 )}
 
@@ -527,7 +579,7 @@ export default function ScoreboardScreen({ navigation }: Props) {
                             if (method === 'keypad') setMultiplier(1);
                         })} />
                         <MiniButton label="Undo" disabled={!canUndo}
-                            {...pressStart(() => { undoPress.current = { context, held: false, revision, focus: focusRevision.current }; })}
+                            {...pressStart(() => { undoPress.current = { context: withGesture(context), held: false, revision, focus: focusRevision.current }; })}
                             onPress={event => onUndo(false, event)} onLongPress={event => onUndo(true, event)} />
                         <MiniButton label={saving ? 'Saving…' : recovery ? 'Check Save' : visitAction ?? 'End Turn'}
                             disabled={saving || (!recovery && !visitAction)} variant="primary" {...capturePress('end', captured => {

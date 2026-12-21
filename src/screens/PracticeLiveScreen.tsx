@@ -97,8 +97,9 @@ export default function PracticeLiveScreen({ navigation, route }: Props) {
     }
 
     function beginAttempt() {
-        const context = canInput && displayed && capturePracticeInput(displayed);
-        if (!context || !navigation.isFocused()) return null;
+        const captured = canInput && displayed && capturePracticeInput(displayed);
+        if (!captured || !navigation.isFocused()) return null;
+        const context = { ...captured, gesture: {} };
         const revision = interaction.current;
         let used = false;
         return (observation: PracticeObservation, selection?: DartboardSelection) => {

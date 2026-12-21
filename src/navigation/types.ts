@@ -2,8 +2,8 @@
 export type RootStackParamList = {
     Home: undefined;
     NewMatch: undefined;
-    Scoreboard: undefined;
-    MatchSummary: { matchId: string };
+    Scoreboard: import('../application/checkoutCorrection').ScoringView | undefined;
+    MatchSummary: { matchId: string; visitId: string; scoring: import('../application/checkoutCorrection').ScoringView };
     AroundTheClock: undefined;
     AroundTheClockSummary: undefined;
 

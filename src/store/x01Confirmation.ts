@@ -83,7 +83,13 @@ export function createX01Confirmation({ read, write, enqueue }: {
         } else if (attempt.snapshot !== snapshot) {
             attempt = { ...attempt, snapshot, prepared: prepare(attempt.result) };
         }
-        const { result, candidate } = attempt.prepared;
+        return save(attempt.prepared, publish);
+    }
+
+    // Automatic finishes and checkout corrections also publish only after the
+    // complete envelope is acknowledged. They have no reusable Manual draft.
+    function save({ result, candidate }: PreparedConfirmation, publish: (result: X01OperationResult) => void) {
+        if (locked()) return Promise.resolve(undefined);
         update({ kind: 'saving' });
         return enqueue(async () => {
             let previous: string | null;
@@ -117,6 +123,6 @@ export function createX01Confirmation({ read, write, enqueue }: {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        locked, discardIfStale, confirm, check,
+        locked, discardIfStale, confirm, check, save,
     };
 }

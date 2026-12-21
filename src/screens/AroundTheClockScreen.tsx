@@ -127,7 +127,6 @@ export default function AroundTheClockScreen({ navigation }: Props) {
         <ScrollView contentContainerStyle={styles.screen}>
             <View style={styles.headingRow}>
                 <View style={styles.headingCopy}>
-                    <Text style={styles.title}>Around the Clock</Text>
                     <Text style={styles.subtitle}>
                         Throwing: <Text style={styles.strong}>{getPlayerName(currentPlayerId)}</Text>
                     </Text>
@@ -256,7 +255,6 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     headerActionText: { fontWeight: '700' },
     headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     headingCopy: { flex: 1, gap: 3 },
-    title: { fontSize: 24, fontWeight: '800' },
     subtitle: { color: theme.muted },
     strong: { color: theme.foreground, fontWeight: '800' },
     dartBadge: {
@@ -293,7 +291,9 @@ const createStyles = (theme: ThemeTokens) => StyleSheet.create({
     },
     targetTileCompleted: { backgroundColor: theme.success, borderColor: theme.success },
     targetTileCurrent: { backgroundColor: theme.accent, borderColor: theme.accent },
-    targetTileText: { fontWeight: '800', color: theme.muted },
+    // Android adds font padding above glyphs; remove it so numbers sit in the tile centre.
+    targetTileText: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, fontWeight: '800', color: theme.muted, textAlign: 'center',
+        textAlignVertical: 'center', includeFontPadding: false },
     targetTileTextCompleted: { color: theme.onSuccess },
     targetTileTextActive: { color: theme.onAccent },
     statsRow: { flexDirection: 'row', gap: 8 },

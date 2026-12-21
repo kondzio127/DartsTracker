@@ -1,5 +1,6 @@
 
-import type { AllRequest } from '../databaseOwner';
+import { canonicalReceipt } from './canonicalReceipt';
+import type { AllRequest, SqlRow } from '../databaseOwner';
 import type { Leg, Match } from '../../types/domain';
 import type { ValidationError } from '../../types/scoring';
 import { validateDetailedDartInput } from '../../engine/scoringValidation';
@@ -75,6 +76,14 @@ export function prepareX01Command(command: X01Command): Prepared | { status: 're
         return finish({ ...command, matchId, legId, now, config: { playerIds, startScore, bestOfLegs, visitCompletionPolicy: policy } },
             [matchId, legId, now, playerIds, startScore, bestOfLegs, policy]);
     }
+    if (kind === 'undo-checkout') {
+        checkedFields(command, [...baseFields, 'matchId', 'legId', 'visitId', 'final'], 'Undo checkout');
+        const matchId = requiredText(command.matchId, 'Match ID');
+        const legId = requiredText(command.legId, 'Leg ID');
+        const visitId = requiredText(command.visitId, 'Visit ID');
+        if (typeof command.final !== 'boolean') throw new TypeError('Expected a checkout boundary');
+        return finish({ ...command, matchId, legId, visitId }, [matchId, legId, visitId, command.final]);
+    }
     if (kind === 'delete-match') {
         checkedFields(command, [...baseFields, 'matchId'], 'Delete match command');
         const matchId = bindableText(command.matchId, 'Match ID');
@@ -85,6 +94,22 @@ export function prepareX01Command(command: X01Command): Prepared | { status: 're
         const context = normalizedContext(command.context);
         const now = requiredText(command.now, 'Timestamp');
         return finish({ ...command, context, now }, [context, now]);
+    }
+    if (kind === 'record-visit') {
+        checkedFields(command, [...baseFields, 'context', 'darts', 'finish', 'metadata'], 'Record visit command');
+        const context = normalizedContext(command.context);
+        checkedFields(command.metadata, ['visitId', 'nextLegId', 'now'], 'X01 operation metadata');
+        const metadata = { visitId: requiredText(command.metadata.visitId, 'Visit ID'),
+            nextLegId: requiredText(command.metadata.nextLegId, 'Next leg ID'), now: requiredText(command.metadata.now, 'Timestamp') };
+        if (!Array.isArray(command.darts) || command.darts.length < 1 || command.darts.length > 3) throw new TypeError('A visit has one to three darts');
+        if (command.finish !== null && command.finish !== 'end-visit' && command.finish !== 'confirm-visit') throw new TypeError('Invalid visit completion');
+        const darts = [];
+        for (const input of command.darts) {
+            const validated = validateDetailedDartInput(input);
+            if (!validated.valid) return { status: 'rejected', reason: 'invalid-dart', error: validated.error };
+            darts.push(validated.value);
+        }
+        return finish({ ...command, context, metadata, darts, finish: command.finish }, [context, metadata, darts, command.finish]);
     }
     if (kind === 'record-dart' || kind === 'end-visit' || kind === 'confirm-visit') {
         const fields = [...baseFields, 'context', 'metadata'];
@@ -101,7 +126,7 @@ export function prepareX01Command(command: X01Command): Prepared | { status: 're
         }
         return finish({ ...command, context, metadata }, [context, metadata]);
     }
-    if (kind === 'undo-dart' || kind === 'clear-visit' || kind === 'reopen-visit') {
+    if (kind === 'undo-dart' || kind === 'clear-visit' || kind === 'reopen-visit' || kind === 'undo-visit') {
         checkedFields(command, [...baseFields, 'context'], 'Correct visit command');
         const context = normalizedContext(command.context);
         return finish({ ...command, context }, [context]);
@@ -126,6 +151,16 @@ function historyReads(matchId: string, legId?: string, archived = false) {
 }
 
 function planReads(command: X01Command, imported: boolean): AllRequest[] {
+    if (command.kind === 'undo-checkout') {
+        const { matchId, legId, expectedRevision } = command;
+        return [
+            { kind: 'all', sql: 'SELECT command_content FROM command_receipts WHERE committed_revision = ?', params: [expectedRevision] },
+            { ...matchRow(matchId), kind: 'all' }, participants(matchId),
+            { kind: 'all', sql: 'SELECT * FROM x01_legs WHERE match_id = ? AND winner_player_id IS NOT NULL ORDER BY sequence', params: [matchId] },
+            ...historyReads(matchId, legId),
+            { kind: 'all', sql: 'SELECT 1 FROM x01_visits WHERE match_id = ? AND leg_id = (SELECT leg_id FROM x01_workspace) LIMIT 1', params: [matchId] },
+        ];
+    }
     if (command.kind === 'start-match' || command.kind === 'delete-match') {
         const reads: AllRequest[] = [{ kind: 'all', sql: 'SELECT id FROM x01_matches WHERE id = ?', params: [command.matchId] }];
         if (command.kind === 'start-match') {
@@ -138,6 +173,26 @@ function planReads(command: X01Command, imported: boolean): AllRequest[] {
     if (command.kind === 'abandon-match') return [];
     if ('metadata' in command) return [latestSequenceRead];
     return [latestVisitRead, latestDartsRead];
+}
+
+// The immediately preceding scoring receipt binds this correction to one exact
+// checkout. An old match ID plus a newly observed global revision is insufficient.
+function checkoutEvidence(command: Extract<X01Command, { kind: 'undo-checkout' }>, reads: SqlRow[][]) {
+    const [receipt, rows, players, headers, visits, darts, openVisits] = reads;
+    if (!receipt[0] || !rows[0] || openVisits.length) return;
+    const content = text(receipt[0], 'command_content');
+    const { expectedRevision } = canonicalReceipt(content, command.authorityEpoch);
+    const [domain, kind, , mutation] = JSON.parse(content).slice(-4);
+    if (domain !== 'x01' || !['record-dart', 'record-visit', 'confirm-visit', 'end-visit'].includes(kind)
+        || expectedRevision + 1 !== command.expectedRevision) return;
+    const [context, metadata] = mutation;
+    if (context.matchId !== command.matchId || context.legId !== command.legId || metadata.visitId !== command.visitId) return;
+    const records = visitsByLeg(visits, darts).get(command.legId) ?? [];
+    const finish = records[records.length - 1];
+    if (!finish || finish.visit.playerId !== context.playerId || finish.visit.id !== command.visitId) return;
+    const legs = headers.map(row => legRecord(row, row.id === command.legId ? records.map(r => r.visit) : []));
+    const match = { ...matchSummary(rows[0], players.map(p => text(p, 'player_id'))), legs };
+    return { match, finish, nextLegId: metadata.nextLegId as string };
 }
 
 export function createX01Repository(authority: CommandAuthority): X01Repository {
@@ -185,9 +240,10 @@ export function createX01Repository(authority: CommandAuthority): X01Repository 
             }
             const [first, second, reserved] = extra;
             const lifecycleTarget = command.kind === 'start-match' || command.kind === 'delete-match';
-            const latest = lifecycleTarget ? undefined : first?.[0];
-            const correction = command.kind === 'undo-dart' || command.kind === 'reopen-visit' || command.kind === 'clear-visit';
+            const latest = lifecycleTarget || command.kind === 'undo-checkout' ? undefined : first?.[0];
+            const correction = command.kind === 'undo-dart' || command.kind === 'reopen-visit' || command.kind === 'clear-visit' || command.kind === 'undo-visit';
             writes = planX01(command, active, {
+                checkout: command.kind === 'undo-checkout' ? checkoutEvidence(command, extra as SqlRow[][]) : undefined,
                 targetExists: !!first?.[0] || (command.kind === 'start-match' && authority.epoch !== undefined && !!reserved?.[0]),
                 participantCount: command.kind === 'start-match' ? integer(second[0], 'count') : 0,
                 latestSequence: latest ? integer(latest, 'sequence') : 0,

@@ -25,6 +25,7 @@ import {
 import { completeX01LegIfNeeded, createX01Match, endX01Turn, recordX01Dart, resolveVisitCompletionPolicy, X01OperationResult } from '../application/x01Operations';
 import type { X01ApplicationState } from '../application/x01Operations';
 import type { BoardNumber, DetailedDartInput } from '../types/scoring';
+import { checkoutOf, reverseCheckout, type Checkout } from '../application/checkoutCorrection';
 import { createX01Confirmation } from './x01Confirmation';
 import { advanceClassicTurn, buildClassicResults } from '../application/classicOperations';
 import { changePractice, readPractice, recordPracticeAttempt } from '../application/practiceOperations';
@@ -43,6 +44,8 @@ export type X01InputContext = Readonly<{
     legId: string;
     playerId: string;
     legSnapshot: X01LegState;
+    /** One physical gesture. A gesture may land before the previous dart renders. */
+    gesture?: object;
 }>;
 
 export type X01InputResult = X01OperationResult | {
@@ -134,7 +137,10 @@ interface GameState {
     deleteMatch: (matchId: string) => void;
 
     addDart: (segment: number, multiplier: DartMultiplier, expectedLegId?: string) => X01OperationResult;
-    recordDetailedDart: (input: DetailedDartInput, context: X01InputContext) => X01InputResult;
+    checkout?: Checkout;
+    dismissCheckout: (checkout: Checkout) => void;
+    undoCheckout: (checkout: Checkout) => Promise<boolean>;
+    recordDetailedDart: (input: DetailedDartInput, context: X01InputContext) => X01InputResult | Promise<X01InputResult | undefined>;
     undoDart: (context?: X01InputContext, wholeVisit?: boolean) => void;
     endTurn: (expectedLegId: string, context?: X01InputContext) => X01InputResult;
     confirmX01Visit: (context: X01InputContext) => Promise<X01OperationResult | undefined>;
@@ -285,15 +291,26 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
     // Use the vanilla setter for an acknowledged transition. Calling the
     // persist-wrapped setter here would write the same snapshot again.
     const publishConfirmed = (result: X01OperationResult) => {
-        publish(result.state);
+        const checkout = result.outcome === 'match-completed' || result.outcome === 'leg-completed'
+            ? checkoutOf(result.state.matches.find(m => m.id === result.matchId)) : undefined;
+        publish({ ...result.state, checkout });
         acknowledgePracticeWrite(get().practice);
     };
 
     const initialize: StateCreator<GameState> = save => {
         const set = (update: Partial<GameState> | ((state: GameState) => Partial<GameState>)) => {
             if (confirmation.locked()) return;
-            saveMutation(() => save(update));
+            saveMutation(() => save(state => {
+                const change = typeof update === 'function' ? update(state) : update;
+                return { ...change, checkout: change.checkout === state.checkout ? undefined : change.checkout };
+            }));
             confirmation.discardIfStale(isCurrent);
+        };
+        const saveTransition = (result: X01OperationResult) => {
+            const next = { ...get(), ...result.state };
+            return confirmation.save({ result, candidate: JSON.stringify({
+                state: persistedGameState(next), version: gameStorageVersion,
+            }) }, publishConfirmed);
         };
         const writablePractice = () => {
             if (publishingMutation || confirmation.locked() || gameHydrationStatus.status !== 'ready') return;
@@ -454,13 +471,31 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
                 return result;
             },
 
+            dismissCheckout: ticket => {
+                if (get().checkout === ticket && !confirmation.locked()) publish({ checkout: undefined });
+            },
+            undoCheckout: async ticket => {
+                const state = get();
+                if (!ticket || ticket !== state.checkout || publishingMutation || confirmation.locked()
+                    || gameHydrationStatus.status !== 'ready') return false;
+                const match = state.matches.find(m => m.id === ticket.matchId);
+                if (!match || (ticket.final ? !!state.currentMatch : state.currentMatch !== match
+                    || state.currentLegState?.turnDarts.length || state.currentLegState?.visits.length)) return false;
+                const restored = reverseCheckout(match, ticket);
+                if (!restored) return false;
+                const matches = state.matches.map(item => item === match ? restored.currentMatch : item);
+                return !!await saveTransition({ state: { ...restored, matches }, outcome: 'unchanged',
+                    matchId: match.id, matchFinished: false });
+            },
             recordDetailedDart: (input, context) => {
                 const state = get();
                 if (confirmation.locked()) return { state, outcome: 'unchanged', matchFinished: false };
                 const blocked = staleInput(state, context);
                 if (blocked) return blocked;
                 const result = recordX01Dart(state, context.legId, input, operationMetadata());
-                if (result.state !== state) set(result.state);
+                if (result.matchFinished) return saveTransition(result);
+                if (result.state !== state) set({ ...result.state, checkout: result.outcome === 'leg-completed'
+                    ? checkoutOf(result.state.currentMatch) : undefined });
                 return result;
             },
 
@@ -672,7 +707,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             storage: gameStorage,
             merge: (saved, current) => {
                 const fields = saved as PersistedGameState | undefined;
-                return { ...current, ...fields, practice: fields?.practice };
+                return { ...current, ...fields, checkout: undefined, practice: fields?.practice };
             },
             onRehydrateStorage: () => {
                 publishHydrationStatus({ status: 'loading' });

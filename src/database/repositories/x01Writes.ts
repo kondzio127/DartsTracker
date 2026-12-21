@@ -6,17 +6,21 @@ import { applyDart, createDartThrow, undoLastDart } from '../../engine/x01';
 import type { X01LegState } from '../../engine/x01';
 import { validateDartLanding } from '../../engine/scoringValidation';
 import type { DetailedDartInput } from '../../types/scoring';
-import type { Visit } from '../../types/domain';
+import { reverseCheckout, type Checkout } from '../../application/checkoutCorrection';
+import type { Match, Visit } from '../../types/domain';
 import type { CommandIdentity } from './commandProtocol';
 import type { ActiveData, DraftDart, X01InputContext, X01VisitRecord } from './x01Records';
 
 export type X01Command = CommandIdentity & (
     | { kind: 'start-match'; matchId: string; legId: string; now: string; config: X01MatchConfig }
+    | ({ kind: 'undo-checkout' } & Checkout)
     | { kind: 'delete-match'; matchId: string }
     | { kind: 'abandon-match'; context: X01InputContext; now: string }
     | { kind: 'record-dart'; context: X01InputContext; input: DetailedDartInput; metadata: X01OperationMetadata }
     | { kind: 'end-visit' | 'confirm-visit'; context: X01InputContext; metadata: X01OperationMetadata }
-    | { kind: 'undo-dart' | 'reopen-visit' | 'clear-visit'; context: X01InputContext }
+    /** Darts of one visit, in throw order, optionally followed by its completion. One atomic revision. */
+    | { kind: 'record-visit'; context: X01InputContext; darts: DetailedDartInput[]; finish: 'end-visit' | 'confirm-visit' | null; metadata: X01OperationMetadata }
+    | { kind: 'undo-dart' | 'reopen-visit' | 'clear-visit' | 'undo-visit'; context: X01InputContext }
 );
 
 export type X01Rejection = 'duplicate-match-id' | 'match-not-found' | 'player-not-found'
@@ -119,7 +123,7 @@ type ScoringCommand = Extract<X01Command, { metadata: X01OperationMetadata }>;
 function score(command: ScoringCommand, active: ActiveData, nextVisitSequence: number): Plan {
     const { context, draft, leg, match, legWinsByPlayer } = active.view;
     const policy = resolveVisitCompletionPolicy(match.visitCompletionPolicy);
-    if (command.kind !== 'record-dart' && (command.kind === 'confirm-visit') !== (policy === 'manual')) {
+    if ((command.kind === 'end-visit' || command.kind === 'confirm-visit') && (command.kind === 'confirm-visit') !== (policy === 'manual')) {
         return 'wrong-completion-policy';
     }
     // The pure engine evaluates the current visit. Completed leg headers are
@@ -130,22 +134,33 @@ function score(command: ScoringCommand, active: ActiveData, nextVisitSequence: n
     };
     const inputRevision = command.expectedRevision + 1;
     const darts = [...draft];
-    const result = command.kind === 'record-dart'
-        ? recordX01Dart(state, context.legId, command.input, command.metadata)
-        : endX01Turn(state, context.legId, command.metadata);
-    if (result.outcome === 'unchanged') return 'visit-not-editable';
-    if (result.outcome === 'invalid-input') return 'invalid-dart';
-    if (result.outcome === 'stale-leg') return 'stale-input';
-
-    if (command.kind === 'record-dart') {
-        const { landing, source, intendedTarget } = command.input;
+    // A visit command applies each dart with the same rule as record-dart, in order.
+    const inputs = command.kind === 'record-dart' ? [command.input] : command.kind === 'record-visit' ? command.darts : [];
+    const finish = command.kind === 'record-visit' ? command.finish : command.kind === 'record-dart' ? null : command.kind;
+    if (finish && (finish === 'confirm-visit') !== (policy === 'manual')) return 'wrong-completion-policy';
+    let result: ReturnType<typeof recordX01Dart> = { state, outcome: 'unchanged', matchFinished: false };
+    let current = state;
+    for (const [index, input] of inputs.entries()) {
+        result = recordX01Dart(current, context.legId, input, command.metadata);
+        if (result.outcome === 'invalid-input') return 'invalid-dart';
+        if (result.outcome === 'stale-leg') return 'stale-input';
+        if (result.outcome === 'unchanged') return 'visit-not-editable';
+        // Only the final dart of a visit command may complete it.
+        if (result.outcome !== 'dart-recorded' && (index < inputs.length - 1 || finish)) return 'visit-not-editable';
+        const { landing, source, intendedTarget } = input;
         const dart = landing.kind === 'miss' ? createDartThrow(0, 1)
             : createDartThrow(landing.kind === 'bull' ? 25 : landing.segment, landing.multiplier);
         darts.push({ ...dart, source, intendedTarget });
+        current = result.state;
     }
+    if (finish) result = endX01Turn(current, context.legId, command.metadata);
+    if (result.outcome === 'unchanged') return 'visit-not-editable';
+    if (result.outcome === 'invalid-input') return 'invalid-dart';
+    if (result.outcome === 'stale-leg') return 'stale-input';
     const nextLeg = result.state.currentLegState;
     if (result.outcome === 'dart-recorded') {
-        return [insertDraft(darts[darts.length - 1], darts.length), ...updateWorkspace(active, nextLeg!, inputRevision)];
+        const added = darts.slice(draft.length).map((dart, index) => insertDraft(dart, draft.length + index + 1));
+        return [...added, ...updateWorkspace(active, nextLeg!, inputRevision)];
     }
     if (result.outcome === 'visit-completed') {
         return [...insertVisit(match.id, nextLeg!.visits[0], nextVisitSequence, darts),
@@ -204,11 +219,21 @@ function restoredDraft(active: ActiveData, latest: CorrectionEvidence): { draft:
     return { draft, leg: restored };
 }
 
-function correction(command: Extract<X01Command, {kind: 'undo-dart' | 'reopen-visit' | 'clear-visit'}>,
+function correction(command: Extract<X01Command, {kind: 'undo-dart' | 'reopen-visit' | 'clear-visit' | 'undo-visit'}>,
     active: ActiveData, latest: CorrectionEvidence | null): Plan {
     const { context, leg, draft } = active.view;
     const inputRevision = command.expectedRevision + 1;
     const whole = command.kind === 'clear-visit';
+    if (command.kind === 'undo-visit') {
+        if (draft.length || !latest) return 'visit-not-editable';
+        const restored = restoredDraft(active, latest);
+        if (!restored || !restored.draft.length) return 'unsupported-correction';
+        const rows = [write('DELETE FROM x01_visits WHERE match_id = ? AND leg_id = ? AND id = ?',
+            [context.matchId, context.legId, latest.record.visit.id])];
+        const next = undoLastDart(restored.leg);
+        rows.push(...restored.draft.slice(0, -1).map((dart, index) => insertDraft(dart, index + 1)).flat());
+        return [...rows, ...updateWorkspace(active, next, inputRevision)];
+    }
     if (draft.length) {
         if (command.kind === 'reopen-visit') return 'visit-not-editable';
         let next = undoLastDart({ ...leg, visits: [] });
@@ -229,6 +254,7 @@ function correction(command: Extract<X01Command, {kind: 'undo-dart' | 'reopen-vi
 }
 
 interface PlanEvidence {
+    checkout?: { match: Match; finish: X01VisitRecord; nextLegId: string };
     targetExists: boolean;
     participantCount: number;
     latestSequence: number;
@@ -237,6 +263,34 @@ interface PlanEvidence {
 
 export function planX01(command: X01Command, active: ActiveData | null, evidence: PlanEvidence): Plan {
     const { targetExists, participantCount, latestSequence } = evidence;
+    if (command.kind === 'undo-checkout') {
+        const proof = evidence.checkout;
+        if (!proof || (command.final ? !!active : !active || active.view.context.matchId !== command.matchId
+            || active.view.context.legId !== proof.nextLegId || active.view.draft.length
+            || active.view.context.inputRevision !== command.expectedRevision)) return 'stale-input';
+        const { matchId, legId, visitId } = command;
+        const restored = reverseCheckout(proof.match, command);
+        const { darts, dartsUsed } = proof.finish;
+        if (!restored || darts.length !== dartsUsed || darts.some((d, i) =>
+            d.position !== i + 1 || d.unparsedIntention !== undefined || !d.source)) return 'unsupported-correction';
+        const leg = restored.currentLegState;
+        const rows = active ? [discardOpenLeg(active)] : [
+            write("UPDATE x01_matches SET status = 'IN_PROGRESS', finished_at = NULL WHERE id = ? AND status = 'COMPLETED'", [matchId])];
+        rows.push(write('DELETE FROM x01_visits WHERE match_id = ? AND leg_id = ? AND id = ? AND is_checkout = 1',
+            [matchId, legId, visitId]),
+            write('UPDATE x01_legs SET winner_player_id = NULL WHERE match_id = ? AND id = ? AND winner_player_id = ?',
+                [matchId, legId, leg.currentPlayerId]),
+            ...createWorkspace(matchId, legId, leg, command.expectedRevision + 1));
+        for (const player of leg.playerOrder) {
+            const balance = leg.scoresByPlayer[player];
+            if (balance !== leg.startScore) rows.push(write(
+                'UPDATE x01_workspace_scores SET remaining = ? WHERE workspace_id = 1 AND match_id = ? AND player_id = ?',
+                [balance, matchId, player]));
+        }
+        leg.turnDarts.forEach((dart, i) => rows.push(insertDraft({ ...dart, source: darts[i].source,
+            intendedTarget: darts[i].intendedTarget }, i + 1)));
+        return rows;
+    }
     if (command.kind === 'start-match') {
         if (targetExists) return 'duplicate-match-id';
         if (participantCount !== command.config.playerIds.length) return 'player-not-found';

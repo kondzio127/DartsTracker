@@ -34,6 +34,7 @@ const landing = either(numericLanding, bull, object({ kind: oneOf('miss') }));
 const source = oneOf('keypad', 'dartboard');
 const dart = object({ kind: oneOf('dart'), source, landing,
     intendedTarget: either(numericLanding, bull, anyRing, object({ kind: oneOf('unknown') })) });
+const dartList: Check = value => Array.isArray(value) && value.length >= 1 && value.length <= 3 && value.every(dart);
 const observation = either(object({ kind: oneOf('dart'), source, landing }),
     object({ kind: oneOf('reported-outcome'), outcome: oneOf('hit', 'target-missed') }));
 const x01Context = object({ matchId: nonblank, legId: nonblank, playerId: isText, inputRevision: positive });
@@ -70,6 +71,9 @@ const operationsV1: Readonly<Record<string, Readonly<Record<string, Check>>>> = 
         'end-visit': tuple(x01Context, x01Metadata),
         'confirm-visit': tuple(x01Context, x01Metadata),
         'undo-dart': tuple(x01Context),
+        'undo-visit': tuple(x01Context),
+        'undo-checkout': tuple(nonblank, nonblank, nonblank, isBoolean),
+        'record-visit': tuple(x01Context, x01Metadata, dartList, nullable(oneOf('end-visit', 'confirm-visit'))),
         'clear-visit': tuple(x01Context),
         'reopen-visit': tuple(x01Context),
     },

@@ -44,7 +44,7 @@ export function readPractice(value: unknown): PracticeView {
     return result;
 }
 
-export type PracticeInputContext = Readonly<{ displayed: PracticeSession; turn: ClockTurn }>;
+export type PracticeInputContext = Readonly<{ displayed: PracticeSession; turn: ClockTurn; gesture?: object }>;
 
 export function capturePracticeInput(displayed: PracticeSession): PracticeInputContext | undefined {
     if (displayed.status !== 'active') return undefined;

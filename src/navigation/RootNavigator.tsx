@@ -29,8 +29,8 @@ export type RootStackParamList = {
     Home: undefined;
     DartboardPlayground: undefined;
     NewMatch: undefined;
-    Scoreboard: undefined;
-    MatchSummary: { matchId: string };
+    Scoreboard: import('../application/checkoutCorrection').ScoringView | undefined;
+    MatchSummary: { matchId: string; visitId: string; scoring: import('../application/checkoutCorrection').ScoringView };
     AroundTheClock: undefined;
     AroundTheClockSummary: undefined;
     AroundTheClockDetail: { sessionId: string };
@@ -113,7 +113,7 @@ export default function RootNavigator({ onStateChange }: { onStateChange?: () =>
                     name="MatchSummary"
                     component={MatchSummaryScreen}
                     options={{
-                        title: 'Summary',
+                        title: 'Match Summary',
                         headerBackVisible: false,
                         gestureEnabled: false,
                     }}

@@ -53,6 +53,19 @@ async function durable(db) {
   return result;
 }
 
+test('undo-visit cannot overwrite an unrelated editable draft', async t => {
+  const f = await setup(t);
+  await f.execute(await f.start({ visitCompletionPolicy: 'automatic' }));
+  await f.execute(await f.command('record-dart', { input: number(20, 3) }));
+  await f.execute(await f.command('record-dart', { input: number(5) }));
+  const before = await f.repository.restoreActive();
+  assert.equal(before.active.leg.currentPlayerId, 'b');
+  assert.equal(before.active.draft.length, 1);
+  assert.deepEqual(await f.repository.execute(await f.command('undo-visit')),
+    { status: 'rejected', reason: 'visit-not-editable' });
+  assert.deepEqual(await f.repository.restoreActive(), before);
+});
+
 test('migration 003 preserves schema-1 and schema-2 records, membership, and existing receipts', async t => {
   for (const version of [1, 2]) {
     const file = fixture(t);
@@ -691,6 +704,16 @@ test('nonterminal and lifecycle commands roll back independently at every planne
     ['manual third dart', async f => { await start(f, { visitCompletionPolicy: 'manual' }); await darts(f, [miss, miss, number(2)]); return f.command('confirm-visit'); }],
     ['manual bust', async f => { await start(f, { visitCompletionPolicy: 'manual' }); await darts(f, [number(20, 3)]); return f.command('confirm-visit'); }],
     ['dart undo', async f => { await start(f); await darts(f, [number(5), number(6)]); return f.command('undo-dart'); }],
+    ['winning checkout undo', async f => {
+      await start(f);
+      await darts(f, [number(20), number(10), number(5, 2)]);
+      const { revision } = await f.repository.snapshot();
+      const match = await f.repository.findMatch('m');
+      return { kind: 'undo-checkout', commandId: 'undo-finish', expectedRevision: revision,
+        matchId: 'm', legId: 'leg', visitId: match.legs[0].visits[0].id, final: true };
+    }],
+    ['single dart bust undo', async f => { await start(f); await darts(f, [number(20, 3)]); return f.command('undo-visit'); }],
+    ['multiple dart bust undo', async f => { await start(f); await darts(f, [number(5), number(20, 3)]); return f.command('undo-visit'); }],
     ['reopen', async f => { await start(f); await early(f); return f.command('reopen-visit'); }],
     ['clear draft', async f => { await start(f); await darts(f, [number(5), number(6)]); return f.command('clear-visit'); }],
     ['clear committed visit', async f => { await start(f); await early(f); return f.command('clear-visit'); }],
@@ -751,4 +774,23 @@ test('nonterminal and lifecycle commands roll back independently at every planne
       ['IN_PROGRESS']);
     assert.equal(invalidWorkspace, null, name);
   }
+});
+
+test('Checkout receipt binds the last visit and refuses reuse over another game', async t => {
+  const f = await setup(t);
+  await f.execute(await f.start());
+  const dart = await f.command('record-dart', {input:number(20,2)});
+  await f.execute(dart);
+  const undo = { kind:'undo-checkout', commandId:'correct', matchId:'m', legId:'leg',
+    visitId:dart.metadata.visitId, final:true, expectedRevision:dart.expectedRevision+1 };
+  const before = await f.repository.findMatch('m');
+  for (const wrong of [{visitId:'other'}, {legId:'other'}, {final:false}, {matchId:'old'}]) {
+    assert.equal((await f.repository.execute({...undo, ...wrong})).status, 'rejected');
+  }
+  await assert.rejects(f.repository.execute({...undo, final:1}), /checkout boundary/);
+  await assert.rejects(f.repository.execute({...undo, extra:true}));
+  await f.execute(await f.start({}, { matchId:'new-match', legId:'new-leg' }));
+  assert.equal((await f.repository.execute({...undo, expectedRevision:undo.expectedRevision+1})).status, 'rejected');
+  assert.deepEqual(await f.repository.findMatch('m'), before);
+  assert.equal((await f.repository.snapshot()).active.context.matchId, 'new-match');
 });

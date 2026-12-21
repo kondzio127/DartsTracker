@@ -79,6 +79,14 @@ const double20 = scoringDartAt({ x: 0, y: -166 / 225.5 });
 const bull = scoringDartAt({ x: 0, y: 0 });
 const assistedDouble20 = assistedSelectionAt({ x: 0, y: -0.3 }).options[1].dart;
 
+function assertSummary(matchId) {
+  assert.equal(replaced.length, 1);
+  assert.equal(replaced[0][0], 'MatchSummary');
+  assert.equal(replaced[0][1].matchId, matchId);
+  assert.equal(replaced[0][1].visitId, game().checkout.visitId);
+  assert.ok(replaced[0][1].scoring.method);
+}
+
 function reset(score = 501, players = ['a', 'b'], bestOfLegs = 1, visitCompletionPolicy) {
   store.setState(store.getInitialState(), true);
   game().startMatch({ playerIds: players, startScore: score, bestOfLegs, visitCompletionPolicy });
@@ -93,6 +101,8 @@ function find(predicate, required = true) {
   function walk(node) {
     if (Array.isArray(node)) return node.map(walk).find(Boolean);
     if (!React.isValidElement(node)) return undefined;
+    // Expand hook-free memoized sections such as the X01 keypad.
+    if (typeof node.type === 'object' && node.type?.$$typeof === Symbol.for('react.memo')) return walk(node.type.type(node.props));
     return predicate(node) ? node : walk(node.props.children);
   }
   cursor = 0;
@@ -211,7 +221,7 @@ test('one hold clears the visit and a trailing ordinary Undo does not reopen his
   assert.equal(turn().visits.length, 0);
 });
 
-test('bust and both checkout types follow X01 and summary replacement occurs once for every mode', () => {
+test('bust and both checkout types follow X01 and summary replacement occurs once for every mode', async () => {
   for (const mode of ['keypad', 'direct', 'precision', 'assisted']) {
     function prepare(score) {
       reset(score);
@@ -246,7 +256,9 @@ test('bust and both checkout types follow X01 and summary replacement occurs onc
         submit(selection);
         delayed(selection);
       }
-      assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
+      assert.deepEqual(replaced, []);
+      await tick();
+      assertSummary(matchId);
       assert.equal(game().matches[0].legs.length, 1);
     }
   }
@@ -301,7 +313,7 @@ test('Manual pending busts and both checkout types keep their cards editable in 
       assert.equal(button('Undo').disabled, true);
       assert.deepEqual(replaced, []);
       await tick();
-      assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
+      assertSummary(matchId);
       assert.equal(game().matches[0].legs.length, 1);
     }
   }
@@ -384,7 +396,7 @@ test('Scoreboard explains an uncertain save and Check Save acknowledges the chec
   assert.equal(button('Check Save').disabled, false);
   tap('Check Save');
   await tick();
-  assert.deepEqual(replaced, [['MatchSummary', { matchId }]]);
+  assertSummary(matchId);
   assert.equal(writes, 1);
 });
 

@@ -227,3 +227,23 @@ test('Only confirmed noncommit permits explicit retry, uncertainty only rechecks
   assert.equal(retries, 1);
   assert.throws(game.screen);
 });
+
+test('SQLite history export refuses pending input and leaves revision and practice evidence intact', async t => {
+  const { readCommittedGameplay } = require('../build/engine-tests/android-gameplay/historySnapshot');
+  const { historyJSON, overview } = require('../build/engine-tests/src/application/gameplayExport');
+  let coordinator;
+  const { read, playerIds, game, flush } = await app(t, c => { coordinator = c; });
+  await read().changePractice({ type: 'start', playerIds });
+  const attempt = read().recordPracticeAttempt(capturePracticeInput(read().practice.current), quick(true));
+  assert.equal(await readCommittedGameplay(game()), undefined);
+  await attempt;
+  await flush();
+  await read().changePractice({ type: 'abandon', sessionId: read().practice.current.id });
+  const revision = coordinator.publication().revision;
+  const state = await readCommittedGameplay(game());
+  assert.equal(overview(state)['Standard sessions in history'], 1);
+  const output = JSON.parse(historyJSON(state));
+  assert.equal(output.standard[0].attempts[0].input.outcome, 'hit');
+  assert.equal(output.standard[0].attempts[0].playerId, playerIds[0]);
+  assert.equal(coordinator.publication().revision, revision);
+});

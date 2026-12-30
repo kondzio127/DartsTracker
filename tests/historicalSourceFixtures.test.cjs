@@ -103,7 +103,10 @@ test('historical writer shapes distinguish versions, missing values, ordering an
   assert.equal((await hydrateCopy('v4')).writes.length, 0);
   assert.equal((await hydrateCopy('versionless')).writes.length, 0);
   assert.equal((await hydrateCopy('earlyZero')).writes.length, 1);
-  assert.equal((await hydrateCopy('futureEnvelope')).writes.length, 1);
+  const future = await hydrateCopy('futureEnvelope');
+  assert.equal(future.hydrated, false);
+  assert.equal(future.writes.length, 0);
+  assert.equal(mock.values.get(key), fixtures.futureEnvelope);
   assert.equal((await hydrateCopy('missing')).writes.length, 0);
   assert.equal((await hydrateCopy('malformed')).hydrated, false);
 });

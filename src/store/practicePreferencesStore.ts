@@ -1,7 +1,6 @@
-import { useSyncExternalStore } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isRecord, preferencePersistence } from './preferenceStorage';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import type { DartboardInputMode } from '../engine/dartboardSelection';
 
 export const practiceInputs = [
@@ -13,6 +12,7 @@ type Preferences = { input: PracticeInput; dartboardMode: DartboardInputMode; hi
 type PreferenceStore = Preferences & {
     setPreferences: (update: Partial<Preferences>) => void;
     restoreDefaults: () => void;
+    recoverDefaults: () => void;
 };
 export const practiceDefaults: Readonly<Preferences> = { input: 'grid', dartboardMode: 'direct', highlight: true };
 
@@ -25,35 +25,19 @@ function normalize(value?: Partial<Preferences> | null): Preferences {
     };
 }
 
-type Hydration = 'loading' | 'ready' | 'error';
-let hydration: Hydration = 'loading';
-const listeners = new Set<() => void>();
-export const getPracticePreferenceHydration = () => hydration;
-function publishHydration(value: Hydration) {
-    hydration = value;
-    listeners.forEach(listener => listener());
-}
-function subscribe(listener: () => void) {
-    listeners.add(listener);
-    return () => { listeners.delete(listener); };
-}
+const persistence = preferencePersistence<PreferenceStore>('darts-tracker-practice-preferences-v1',
+    state => isRecord(state) && ['input', 'dartboardMode', 'highlight'].every(key => key in state));
+export const getPracticePreferenceHydration = persistence.status;
+export const usePracticePreferenceHydration = persistence.useLoad;
 
-export const usePracticePreferences = create<PreferenceStore>()(persist((set, get) => ({
+export const usePracticePreferences = create<PreferenceStore>()(persist<PreferenceStore>((set, get) => ({
     ...practiceDefaults,
-    setPreferences: update => { if (hydration === 'ready') set(normalize({ ...get(), ...update })); },
-    restoreDefaults: () => { if (hydration === 'ready') set(practiceDefaults); },
+    setPreferences: update => { if (persistence.status() === 'ready') set(normalize({ ...get(), ...update })); },
+    restoreDefaults: () => { if (persistence.status() === 'ready') set(practiceDefaults); },
+    recoverDefaults: () => persistence.reset(() => set(practiceDefaults)),
 }), {
-    name: 'darts-tracker-practice-preferences-v1',
-    version: 1,
-    storage: createJSONStorage(() => AsyncStorage),
-    partialize: state => ({ input: state.input, dartboardMode: state.dartboardMode, highlight: state.highlight }),
-    merge: (saved, current) => ({ ...current, ...normalize(saved as Partial<Preferences> | undefined) }),
-    onRehydrateStorage: () => {
-        publishHydration('loading');
-        return (state, error) => publishHydration(state && !error ? 'ready' : 'error');
-    },
+    ...persistence.options,
+    merge: (saved, current) => persistence.merge(saved, current, value => ({
+        ...current, ...normalize(value as Partial<Preferences> | undefined),
+    })),
 }));
-
-export function usePracticePreferenceHydration() {
-    return useSyncExternalStore(subscribe, getPracticePreferenceHydration, getPracticePreferenceHydration);
-}

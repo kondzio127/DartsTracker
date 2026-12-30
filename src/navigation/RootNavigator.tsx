@@ -6,6 +6,7 @@ import { useAppTheme } from '../theme/useAppTheme';
 import { navigationColors } from '../theme/themeColors';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
+import SettingsScreen from '../screens/SettingsScreen';
 import HomeScreen from '../screens/HomeScreen';
 import NewMatchScreen from '../screens/NewMatchScreen';
 import ScoreboardScreen from '../screens/ScoreboardScreen';
@@ -27,6 +28,7 @@ import type { PracticeInput } from '../store/practicePreferencesStore';
 
 export type RootStackParamList = {
     Home: undefined;
+    Settings: undefined;
     DartboardPlayground: undefined;
     NewMatch: undefined;
     Scoreboard: import('../application/checkoutCorrection').ScoringView | undefined;
@@ -73,6 +75,7 @@ export default function RootNavigator({ onStateChange }: { onStateChange?: () =>
                         getComponent={() => require('../screens/DartboardPlaygroundScreen').default}
                         options={{ title: 'Dartboard Playground' }} />
                 )}
+                <Stack.Screen name="Settings" component={SettingsScreen} />
                 <Stack.Screen name="NewMatch" component={NewMatchScreen} options={{ title: 'New Game' }} />
                 <Stack.Screen name="PracticeArena" component={PracticeArenaScreen} options={{ title: 'Practice' }} />
                 <Stack.Screen name="PracticeSetup" component={PracticeSetupScreen} options={{ title: 'Practice setup' }} />

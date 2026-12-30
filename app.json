@@ -30,7 +30,8 @@
           "backgroundColor": "#ffffff",
           "enableFullScreenImage_legacy": true
         }
-      ]
+      ],
+      "expo-sharing"
     ]
   }
 }

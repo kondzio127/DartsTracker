@@ -2,6 +2,7 @@ import { requireNativeModule } from 'expo';
 import { useSyncExternalStore } from 'react';
 import { DevSettings, Platform, ToastAndroid } from 'react-native';
 import { openHarness, type Phase } from '../native-harness/bridge';
+import { readCommittedGameplay } from './historySnapshot';
 import { createGameplay } from './controller';
 
 if (!__DEV__ || Platform.OS !== 'android') throw Error('Android development builds only');
@@ -27,6 +28,7 @@ const saving = { kind: 'saving' } as const;
 export const isX01ConfirmationLocked = () => gameplay.phase() !== 'ready';
 export const getX01ConfirmationStatus = () => isX01ConfirmationLocked() ? saving : idle;
 export const subscribeX01ConfirmationStatus = gameplay.subscribe;
+export const committedGameplay = () => readCommittedGameplay(gameplay);
 export const pendingInputs = gameplay.pending;
 export const useGameStore = Object.assign(
     function useProjection<T>(select: (state: ReturnType<typeof gameplay.screen>) => T) {

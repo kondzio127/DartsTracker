@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { preferenceLoadMessage, usePreferenceErrors } from '../store/preferenceStorage';
 import { View } from 'react-native';
 import DartboardInputModeSelector, { InputModeSelector } from '../components/DartboardInputModeSelector';
 import { PracticeFrame, practiceStyles } from '../components/PracticePresentation';
@@ -10,12 +11,15 @@ import Text from '../theme/ThemedText';
 
 export default function PracticePreferencesScreen() {
     const hydration = usePracticePreferenceHydration();
-    const { input, dartboardMode, highlight, setPreferences, restoreDefaults } = usePracticePreferences();
+    const { input, dartboardMode, highlight, setPreferences, restoreDefaults, recoverDefaults } = usePracticePreferences();
+    const [confirm, setConfirm] = useState(false);
+    const failed = usePreferenceErrors(s => s['darts-tracker-practice-preferences-v1']);
     return <PracticeFrame>
         <Text accessibilityRole="header" style={practiceStyles.title}>Practice Preferences</Text>
         {hydration === 'loading' && <Text>Loading practice preferences…</Text>}
-        {hydration === 'error' && <>
-            <Text>Practice preferences could not be loaded.</Text>
+        {failed && <Text accessibilityRole="alert">Practice preferences could not be saved. Check storage and retry.</Text>}
+        {hydration !== 'ready' && hydration !== 'loading' && <>
+            <Text>{preferenceLoadMessage(hydration)}</Text>
             <Button label="Retry preferences" onPress={() => { void usePracticePreferences.persist.rehydrate(); }} />
         </>}
         {hydration === 'ready' && <>
@@ -33,6 +37,11 @@ export default function PracticePreferencesScreen() {
             </Card>
             <Button label="Restore defaults" onPress={restoreDefaults} variant="secondary" />
         </>}
+        {hydration !== 'ready' && (confirm ? <>
+            <Text>Replace saved practice preferences, including unreadable or unsupported versions, with defaults?</Text>
+            <Button label="Confirm practice reset" onPress={() => { recoverDefaults(); setConfirm(false); }} />
+            <Button label="Cancel" variant="secondary" onPress={() => setConfirm(false)} />
+        </> : <Button label="Recover practice preferences" variant="secondary" onPress={() => setConfirm(true)} />)}
         <View style={practiceStyles.split}><ClockTutorialButton /></View>
     </PracticeFrame>;
 }

@@ -74,7 +74,7 @@ function controlWrites(t) {
   return writes;
 }
 test.before(async () => { await store.persist.rehydrate(); });
-test.beforeEach(async () => { await store.setState(store.getInitialState(), true); mock.values.clear(); });
+test.beforeEach(async () => { mock.values.clear(); await store.persist.rehydrate(); ready(); await store.setState(store.getInitialState(), true); mock.values.clear(); });
 
 test('fresh installation hydrates before root mount without writing storage', async t => {
   const writes = controlWrites(t);
@@ -206,4 +206,45 @@ test('match-ending recovery enables root with completed history and no active ma
   await store.persist.rehydrate();
   ready();
   assert.equal(writes.length, 1);
+});
+
+test('future version blocks explicit hydration and checkout recovery without touching storage', async t => {
+  const envelope = JSON.parse(await seed('checkout'));
+  envelope.version = 999;
+  envelope.state.futureOnly = 'marker';
+  const raw = JSON.stringify(envelope, null, 2) + '\n';
+  mock.values.set(key, raw);
+  assert.equal(await gameModule.committedGameplay(), undefined);
+  const writes = controlWrites(t);
+  const hydration = store.persist.rehydrate();
+  await tick();
+  assert.equal(writes.length, 0, 'checkout recovery must not enqueue a write');
+  await hydration;
+  for (let i = 0; i < 3; i++) {
+    const nodes = blocked('error');
+    assert.ok(nodes.some(node => typeof node.props.children === 'string'
+      && node.props.children.includes('newer version of DartsTracker')));
+    assert.equal(store.persist.hasHydrated(), false);
+    assert.equal(store.getState().futureOnly, undefined);
+    assert.equal(await gameModule.committedGameplay(), undefined);
+    assert.equal(mock.values.get(key), raw);
+    assert.equal(JSON.parse(mock.values.get(key)).state.futureOnly, 'marker');
+    assert.equal(writes.length, 0);
+    if (i < 2) await retryGameHydration();
+  }
+});
+
+test('explicit malformed gameplay versions block hydration without rewriting the envelope', async t => {
+  const saved = JSON.parse(await seed());
+  const writes = controlWrites(t);
+  for (const version of [null, '4', -1, 2.5, {}, true]) {
+    const raw = JSON.stringify({ ...saved, version });
+    mock.values.set(key, raw);
+    await store.persist.rehydrate();
+    blocked('error');
+    assert.equal(store.persist.hasHydrated(), false);
+    assert.equal(mock.values.get(key), raw);
+    assert.equal(await gameModule.committedGameplay(), undefined);
+  }
+  assert.equal(writes.length, 0);
 });

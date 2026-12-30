@@ -1,11 +1,9 @@
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
-
 import { THEME_IDS, THEMES } from './themes';
 import { useThemeStore } from './themeStore';
 import { useAppTheme } from './useAppTheme';
 
-/** Temporary Home-screen entry point; move into Settings later. */
 export default function ThemePicker() {
   const currentId = useThemeStore(state => state.themeId);
   const setTheme = useThemeStore(state => state.setTheme);
@@ -16,7 +14,7 @@ export default function ThemePicker() {
       <Text
         style={{ color: theme.muted, fontWeight: '700', fontSize: 12, letterSpacing: 0.6 }}
       >
-        CHOOSE YOUR THEME
+        APPEARANCE
       </Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9 }}>
         {THEME_IDS.map(id => {
@@ -56,7 +54,7 @@ export default function ThemePicker() {
               <Text
                 style={{ color: theme.foreground, fontSize: 13, fontWeight: selected ? '700' : '500', flexShrink: 1 }}
               >
-                {option.name}
+                {selected ? '\u2713 ' : ''}{option.name}
               </Text>
             </Pressable>
           );

@@ -12,6 +12,8 @@
   },
   "include": [
     "App.tsx",
+    "android-gameplay/historySnapshot.ts",
+    "src/application/nativeFileExport.ts",
     "src/screens/HistoryScreen.tsx",
     "src/screens/NewMatchScreen.tsx",
     "src/types/domain.ts",

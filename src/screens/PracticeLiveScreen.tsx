@@ -222,7 +222,7 @@ export default function PracticeLiveScreen({ navigation, route }: Props) {
                         </Pressable>}
                     </View> : <Text accessibilityLiveRegion="polite">{hydration === 'loading' ? 'Loading practice preferences…' : 'Practice preferences could not be loaded.'}</Text>}
                 </View>
-                {hydration === 'error' && <Button label="Retry preferences" onPress={() => { void usePracticePreferences.persist.rehydrate(); }} />}
+                {hydration !== 'ready' && hydration !== 'loading' && <Button label="Retry preferences" onPress={() => { void usePracticePreferences.persist.rehydrate(); }} />}
                 {hydration === 'ready' && (input === 'grid'
                     ? <PracticeLandingGrid target={segment} multiplier={multiplier} onMultiplier={setMultiplier} disabled={!canInput}
                         canUndo={recent.length > 0} beginLanding={beginLanding} beginUndo={beginUndo} />

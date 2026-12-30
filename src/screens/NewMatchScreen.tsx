@@ -1,3 +1,4 @@
+import { useX01Preferences } from '../store/x01Preferences';
 import { afterSave } from '../store/afterSave';
 import { useAppAlert } from '../theme/useAppAlert';
 import TextInput from '../theme/ThemedInput';
@@ -50,11 +51,12 @@ export default function NewMatchScreen({ navigation }: Props) {
     const [playerSearch, setPlayerSearch] = useState('');
     const [selectedPlayerIds, setSelectedPlayerIds] = useState<string[]>([]);
 
-    // X01 settings
-    const [startScore, setStartScore] = useState<number>(501);
-    const [formatType, setFormatType] = useState<FormatType>('single');
-    const [bestOfLegs, setBestOfLegs] = useState<number>(3);
-    const [visitCompletionPolicy, setVisitCompletionPolicy] = useState<X01VisitCompletionPolicy>('automatic');
+    // Copy defaults once. Edits belong to this setup only.
+    const [defaults] = useState(() => useX01Preferences.getState().defaults);
+    const [startScore, setStartScore] = useState<number>(defaults.startScore);
+    const [formatType, setFormatType] = useState<FormatType>(defaults.bestOfLegs === 1 ? 'single' : 'bestOf');
+    const [bestOfLegs, setBestOfLegs] = useState<number>(Math.max(3, defaults.bestOfLegs));
+    const [visitCompletionPolicy, setVisitCompletionPolicy] = useState<X01VisitCompletionPolicy>(defaults.visitCompletionPolicy);
 
 
     // -------------------- Derived state --------------------
@@ -107,7 +109,9 @@ export default function NewMatchScreen({ navigation }: Props) {
             startScore,
             bestOfLegs: formatType === 'single' ? 1 : bestOfNormalized,
             visitCompletionPolicy,
-        }), navigation, () => navigation.navigate('Scoreboard'));
+        }), navigation, () => navigation.navigate('Scoreboard', {
+            method: defaults.method, mode: defaults.mode, highlightTarget: defaults.highlightTarget,
+        }));
     };
 
     const playerLabel = (id: string) => {

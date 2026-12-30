@@ -153,7 +153,7 @@ export function PracticeSetupScreen({ navigation }: SetupProps) {
                     : hydration === 'ready' ? <InputModeSelector label="Starting scoring input" options={practiceInputs}
                         value={startInput ?? defaultInput} onChange={setStartInput} compact />
                     : <Text style={{ color: theme.muted }}>{hydration === 'loading' ? 'Loading practice preferences…' : 'Open Practice Preferences to retry loading the defaults.'}</Text>}
-                {!classic && hydration === 'error' && <Button label="Practice Preferences" onPress={() => navigation.navigate('PracticePreferences')} variant="secondary" />}
+                {!classic && hydration !== 'ready' && hydration !== 'loading' && <Button label="Practice Preferences" onPress={() => navigation.navigate('PracticePreferences')} variant="secondary" />}
             </Card>
             <Button label="Start practice" onPress={chooseStart} disabled={!selected.length || locked
                 || (classic ? !Number.isSafeInteger(maximumValue) || maximumValue < 1 : hydration !== 'ready' || !writable || !!data?.reviewSessionId)} />

@@ -478,8 +478,9 @@ module.exports = async function practice(c, results, output) {
     for (const [width, height] of [[320,568],[375,667],[393,852],[440,956]]) {
         await c.send('Emulation.setDeviceMetricsOverride',{ width,height,deviceScaleFactor:2,mobile:true });
         for (const [index, theme] of themes.entries()) {
-            await c.back(); await c.clickLabel(theme);
+            await c.back(); await c.clickLabel('Settings'); await c.clickLabel(theme);
             await c.wait(() => c.ev("JSON.parse(localStorage.getItem('darts-tracker-theme-v1'))?.state.themeId === " + JSON.stringify(themeIds[index])), 'theme applied');
+            await c.back();
             const prefix = width+'x'+height+'-'+themeIds[index];
             await arena();
             await c.clickLabel('How to play');

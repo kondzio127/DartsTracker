@@ -191,15 +191,30 @@ function serializeStorage<T>(operation: () => Promise<T>): Promise<T> {
 
 // Keep the generated replacement after a failed write so retry uses the same IDs.
 let recoveryRetry: { original: string; replacement: string } | undefined;
+export class UnsupportedGameplayVersionError extends Error {
+    constructor(readonly version: number) {
+        super('Saved gameplay uses a newer storage version');
+    }
+}
+
 const recoveryStorage = {
     getItem: (key: string): Promise<string | null> => serializeStorage(async () => {
         const original = await AsyncStorage.getItem(key);
-        if (!original) return original;
+        if (original === null) return null;
+        const envelope = JSON.parse(original);
+        // Versionless saves have historically hydrated without a Zustand migration.
+        // Validate any explicit version before recovery can write a replacement.
+        if (Object.prototype.hasOwnProperty.call(envelope, 'version')) {
+            const version = envelope.version;
+            if (!Number.isSafeInteger(version) || version < 0) {
+                throw new Error('Invalid gameplay storage version');
+            }
+            if (version > gameStorageVersion) throw new UnsupportedGameplayVersionError(version);
+        }
         let replacement: string;
         if (recoveryRetry?.original === original) {
             replacement = recoveryRetry.replacement;
         } else {
-            const envelope = JSON.parse(original);
             const persisted = envelope.state as Partial<GameState>;
             const candidate = { ...persisted, matches: persisted.matches ?? [],
                 currentLegWins: persisted.currentLegWins ?? {},
@@ -278,6 +293,7 @@ export const isX01ConfirmationLocked = confirmation.locked;
 const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, get, api) => {
     const isCurrent = (context: X01InputContext) => !staleInput(get(), context);
     let publishingMutation = 0;
+    const mutationBlocked = () => gameHydrationStatus.status !== 'ready' || confirmation.locked();
     function saveMutation<T>(save: () => T) {
         // Zustand notifies subscribers before its persistence adapter enqueues
         // the write. A subscriber cannot move a confirmation ahead of that write.
@@ -299,7 +315,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
 
     const initialize: StateCreator<GameState> = save => {
         const set = (update: Partial<GameState> | ((state: GameState) => Partial<GameState>)) => {
-            if (confirmation.locked()) return;
+            if (mutationBlocked()) return;
             saveMutation(() => save(state => {
                 const change = typeof update === 'function' ? update(state) : update;
                 return { ...change, checkout: change.checkout === state.checkout ? undefined : change.checkout };
@@ -358,7 +374,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
 
             addPlayer: (name, nickname, flag) => {
-                if (confirmation.locked()) return;
+                if (mutationBlocked()) return;
                 const newPlayer: Player = {
                     id: uuid(),
                     name,
@@ -384,7 +400,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
 
             startMatch: ({ playerIds, startScore, bestOfLegs, visitCompletionPolicy }) => {
-                if (confirmation.locked()) return;
+                if (mutationBlocked()) return;
                 const { matches, currentMatch } = get();
                 const now = new Date().toISOString();
                 const matchId = uuid();
@@ -461,7 +477,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
 
             addDart: (segment, multiplier, expectedLegId) => {
-                if (confirmation.locked()) return { state: get(), outcome: 'unchanged', matchFinished: false };
+                if (mutationBlocked()) return { state: get(), outcome: 'unchanged', matchFinished: false };
                 const input = { kind: 'dart', source: 'keypad', landing: segment === 0
                     ? { kind: 'miss' }
                     : segment === 25 ? { kind: 'bull', multiplier }
@@ -472,7 +488,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
 
             dismissCheckout: ticket => {
-                if (get().checkout === ticket && !confirmation.locked()) publish({ checkout: undefined });
+                if (get().checkout === ticket && !mutationBlocked()) publish({ checkout: undefined });
             },
             undoCheckout: async ticket => {
                 const state = get();
@@ -489,7 +505,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
             recordDetailedDart: (input, context) => {
                 const state = get();
-                if (confirmation.locked()) return { state, outcome: 'unchanged', matchFinished: false };
+                if (mutationBlocked()) return { state, outcome: 'unchanged', matchFinished: false };
                 const blocked = staleInput(state, context);
                 if (blocked) return blocked;
                 const result = recordX01Dart(state, context.legId, input, operationMetadata());
@@ -500,7 +516,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
             },
 
             undoDart: (context, wholeVisit = false) => {
-                if (confirmation.locked()) return;
+                if (mutationBlocked()) return;
                 const state = get();
                 const { currentLegState } = state;
                 if (context && staleInput(state, context)) return;
@@ -546,7 +562,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
 
             endTurn: (expectedLegId, context) => {
                 const state = get();
-                if (confirmation.locked() || resolveVisitCompletionPolicy(state.currentMatch?.visitCompletionPolicy) === 'manual') {
+                if (mutationBlocked() || resolveVisitCompletionPolicy(state.currentMatch?.visitCompletionPolicy) === 'manual') {
                     return { state, outcome: 'unchanged', matchFinished: false };
                 }
                 const blocked = context && staleInput(state, context);
@@ -583,7 +599,7 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
 
             // Compatibility for callers recovering an old committed checkout.
             finishLegIfNeeded: () => {
-                if (confirmation.locked()) return { matchFinished: false };
+                if (mutationBlocked()) return { matchFinished: false };
                 const result = completeX01LegIfNeeded(get(), operationMetadata());
                 if (result.state !== get()) set(result.state);
                 return { matchFinished: result.matchFinished, matchId: result.matchId };
@@ -834,18 +850,53 @@ const createGameState: StateCreator<GameState, [], GamePersistence> = (publish, 
     const store = api as Mutate<StoreApi<GameState>, GamePersistence>;
     const setState = store.setState;
     store.setState = ((...args: Parameters<typeof setState>) => {
-        if (confirmation.locked()) return;
+        if (mutationBlocked()) return;
         const pending = saveMutation(() => setState(...args));
         confirmation.discardIfStale(isCurrent);
         return pending;
     }) as typeof setState;
     const { clearStorage, rehydrate } = store.persist;
-    store.persist.clearStorage = () => { if (!confirmation.locked()) clearStorage(); };
+    store.persist.clearStorage = () => { if (!mutationBlocked()) clearStorage(); };
     store.persist.rehydrate = () => confirmation.locked() ? Promise.resolve() : rehydrate();
     return initial;
 };
 
 export const useGameStore = create<GameState>()(createGameState);
+
+// Verify the screen projection against the committed envelope behind earlier writes.
+export async function committedGameplay() {
+    const state = useGameStore.getState();
+    const available = () => gameHydrationStatus.status === 'ready' && !confirmation.locked()
+        && state === useGameStore.getState();
+    if (!available()) return;
+    return serializeStorage(async () => {
+        const raw = await AsyncStorage.getItem(gameStorageKey);
+        if (!available()) return;
+        const initial = useGameStore.getInitialState();
+        let saved = initial;
+        if (raw !== null) {
+            let envelope;
+            try { envelope = JSON.parse(raw); } catch { return; }
+            if (!envelope || typeof envelope !== 'object' || envelope.version !== gameStorageVersion
+                || !envelope.state || typeof envelope.state !== 'object' || Array.isArray(envelope.state)) return;
+            const payload = envelope.state;
+            const initialFields = persistedGameState(initial);
+            const required = Object.keys(initialFields).filter(key =>
+                initialFields[key as keyof PersistedGameState] !== undefined);
+            if (!required.every(key => Object.prototype.hasOwnProperty.call(payload, key))) return;
+            if (!['players', 'matches', 'aroundTheClockSessions', 'aroundTheClockPlayerIds', 'aroundTheClockUndoStack']
+                .every(key => Array.isArray(payload[key]))) return;
+            const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+            if (!record(payload.currentLegWins) || !record(payload.aroundTheClockStatesByPlayer)
+                || !Number.isSafeInteger(payload.aroundTheClockCurrentPlayerIndex)
+                || !Number.isSafeInteger(payload.aroundTheClockDartInTurn)) return;
+            if (!payload.players.every(record) || !payload.matches.every(record)
+                || !payload.aroundTheClockSessions.every(record)) return;
+            saved = { ...initial, ...payload };
+        }
+        if (JSON.stringify(persistedGameState(saved)) === JSON.stringify(persistedGameState(state))) return state;
+    });
+}
 
 // This event runs after hasHydrated becomes true, including automatic startup.
 // recoveryStorage is async, so registration precedes startup completion.

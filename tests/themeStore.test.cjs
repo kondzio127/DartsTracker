@@ -31,6 +31,7 @@ test('invalid stored theme falls back to Neon Arena and keeps setter', async () 
 });
 
 test('real game and theme stores save and reload together without interfering', async () => {
+  mock.values.delete("darts-tracker-store-v1"); // Remove the previous test's deliberately invalid sentinel.
   await gameStore.persist.rehydrate();
   gameStore.setState(gameStore.getInitialState(), true);
   gameStore.getState().addPlayer('Alice');

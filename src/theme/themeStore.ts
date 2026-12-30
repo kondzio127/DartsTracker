@@ -1,35 +1,26 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isRecord, preferencePersistence } from '../store/preferenceStorage';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
-
+import { persist } from 'zustand/middleware';
 import { DEFAULT_THEME_ID, isThemeId, ThemeId } from './themes';
 
 type ThemePreferences = {
-  themeId: ThemeId;
-  setTheme: (themeId: ThemeId) => void;
+    themeId: ThemeId;
+    setTheme: (themeId: ThemeId) => void;
+    reset: () => void;
 };
-
-/**
- * Store appearance preferences separately from match data.
- * The scoring store can move to SQLite later without touching this setting.
- */
-export const useThemeStore = create<ThemePreferences>()(
-  persist(
-    set => ({
-      themeId: DEFAULT_THEME_ID,
-      setTheme: themeId => {
-        if (isThemeId(themeId)) set({ themeId });
-      },
-    }),
-    {
-      name: 'darts-tracker-theme-v1',
-      version: 1,
-      storage: createJSONStorage(() => AsyncStorage),
-      partialize: state => ({ themeId: state.themeId }),
-      merge: (persisted, current) => {
-        const themeId = (persisted as Partial<ThemePreferences> | undefined)?.themeId;
-        return { ...current, themeId: isThemeId(themeId) ? themeId : DEFAULT_THEME_ID };
-      },
+const persistence = preferencePersistence<ThemePreferences>('darts-tracker-theme-v1',
+    state => isRecord(state) && 'themeId' in state);
+export const useThemeLoad = persistence.useLoad;
+export const useThemeStore = create<ThemePreferences>()(persist<ThemePreferences>(set => ({
+    themeId: DEFAULT_THEME_ID,
+    setTheme: themeId => {
+        if (isThemeId(themeId)) persistence.select(() => set({ themeId }));
     },
-  ),
-);
+    reset: () => persistence.reset(() => set({ themeId: DEFAULT_THEME_ID })),
+}), {
+    ...persistence.options,
+    merge: (saved, current) => persistence.merge(saved, current, value => {
+        const themeId = (value as Partial<ThemePreferences> | undefined)?.themeId;
+        return { ...current, themeId: isThemeId(themeId) ? themeId : DEFAULT_THEME_ID };
+    }),
+}));
